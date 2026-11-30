@@ -11,6 +11,7 @@ export async function uploadMaterial(request, url, bucket, prefix, {readState,li
   const state = final ? null : (await readState()).state;
   const draft = state?.projects.find(p=>p.id===project);
   if (!final && !draft) return fail('请先保存项目，再上传材料。',404);
+  if (draft?.trashedAt) return json({code:'project_archived',error:'请先恢复回收站中的草稿。'},409);
   const bytes = await limitedBody(request,maxFile);
   if (!bytes.length) return fail('不能上传空文件。');
   if (type==='pdf' && new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-') return fail('文件内容不是有效的 PDF 文件。');
@@ -29,6 +30,8 @@ export async function uploadMaterial(request, url, bucket, prefix, {readState,li
   const id=crypto.randomUUID();
   const metadata={name:encodeURIComponent(name),type,project,...(final?{purpose:'final'}:{}),...(parentId?{parentId,page:String(page)}:{})};
   const contentType={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',skp:'application/octet-stream'}[type];
+  if (!final && (await readState()).state?.projects.find(p=>p.id===project)?.trashedAt)
+    return json({code:'project_archived',error:'上传期间草稿被移入回收站，请先恢复。'},409);
   await bucket.put(prefix+'files/'+id,bytes,{customMetadata:metadata,httpMetadata:{contentType}});
   if(type==='skp')await initializeModel(bucket,prefix,id,bytes);
   return json({file:{id,name,type,size:bytes.length,uploadedAt:new Date().toISOString(),status:type==='skp'?'uploaded':'ready',projectId:project,...(derivedFrom?{derivedFrom}:{})}},201);

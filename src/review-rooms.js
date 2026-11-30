@@ -7,11 +7,31 @@ import {DESIGN_STAGES} from '../shared/design-workflow.js';
 import {downloadRoomReport} from './reports.js';
 import {downloadFinalReport} from './final-archive.js';
 import {mountMentorPicker} from './mentor-accounts.js';
+import {drawingCompareFields,mountDrawingCompare} from './review-drawing-compare.js';
+import {mountUploadResume} from './final-upload-resume.js';
+import {aiSelectionFields,chosenReviewSources} from './review-ai-selection.js';
+import {reviewCriteria} from '../shared/review-rubric.js';
 import {esc,category} from './materials.js';
 const date=s=>new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 const roles={owner:'项目所有者',reviewer:'受邀评审者',viewer:'只读访客'};
-export function createReviewRooms({api,project,projects,save,etag,replaceState,modal,toast,render,closeModal}){
+export function createReviewRooms({api,project,projects,save,etag,replaceState,modal,toast,render,closeModal,account=()=>''}){
  let closePdf=null,pdfPage=1,finalTab='teacher', aiPending=new Set(), navigation=0;
+ const replyViews=new Map(),aiViews=new Map();
+ const viewKey=(room,version,file)=>[room,version,file].join('/');
+ const storedKey=(room,version,file)=>'studio-review-view/'+encodeURIComponent(account())+'/'+viewKey(room,version,file);
+ function savedEvidence(room,version,file){
+   const key=viewKey(room,version,file);
+   if(aiViews.has(key))return aiViews.get(key);
+   if(!account())return null;
+   try{
+     const entry=JSON.parse(sessionStorage.getItem(storedKey(room,version,file)));
+     if(entry?.fileId===file){
+       aiViews.set(key,entry);replyViews.set(key,{resultId:entry.resultId,camera:entry.camera});return entry;
+     }
+   }catch{}
+   return null;
+ }
+ let listView={kind:'final',view:'mine'},listCursor=null,searchTerm='',pendingInvites=[];
  let list=null,listLoading=false,record=null,recordId=null,loading=false,error='',listError='',selected='report',discussionFilter='all',viewer=null,mountId=0;
  let activeRevision=null,revisionRequest=0,readingRevision=false,optionId='',mode='plan',anchor=null;
  let comparison=null,referenceViewer=null;
@@ -104,13 +124,22 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    if(!c)return;
    modal('用作品证据回应',esc(c.text),`<form id="room-reply-form" data-id="${esc(c.id)}" class="submission-fields">
      <label>我的回答、判断与下一步修改<textarea name="text" required maxlength="4000" placeholder="说明依据或下一步修改"></textarea></label>
-     ${r.kind==='final'?'<label>补交图纸（选填）<input type="file" name="supplement" accept=".skp,.pdf,.jpg,.jpeg,.png" multiple></label>':
+     ${r.kind==='final'?`<label>处理意见<select name="decision">${Object.entries(decisions).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
+      <label>关联改稿版本<select name="responseVersionId"><option value="">仅回应文字</option>${r.versions.filter(v=>v.id!==r.version.id).map(v=>`<option value="${esc(v.id)}">V${v.number} · ${esc(v.label)}</option>`).join('')}</select></label>
+      <label data-revision-file hidden>改稿材料<select name="responseFile"></select></label>
+      <label data-revision-page hidden>PDF 页码<input type="number" name="responsePage" min="1" max="2000" value="1"></label>
+      <p data-revision-view role="status"></p>
+      <label>补交图纸（选填）<input type="file" name="supplement" accept=".skp,.pdf,.jpg,.jpeg,.png" multiple></label>`:
       `<label>我的判断<select name="decision">${Object.entries(decisions).map(([value,label])=>`<option value="${value}">${label}</option>`).join('')}</select></label>
       <label>附已共享的版本<select name="responseVersionId"><option value="">仅回应文字</option>${r.versions.filter(v=>v.id!==(c.versionId||r.version.id)).map(v=>`<option value="${esc(v.id)}">V${v.number} · ${esc(v.label)}</option>`).join('')}</select></label>
       <label data-response-option hidden>改后位置对应的方案<select name="responseOptionId"></select></label>`}
      <button class="btn primary" type="submit">提交回应，等待复核</button></form>`);
    const form=document.querySelector('#room-reply-form');
-   if(r.kind==='final')form.dataset.version=r.version.id;
+   if(r.kind==='final'){
+     form.dataset.version=r.version.id;
+     mountFinalReply(form,r);
+     return;
+   }
    const selector=form.elements.responseVersionId;
    if(selector&&c.anchor?.optionId)selector.onchange=async()=>{
      const value=selector.value,wrapper=form.querySelector('[data-response-option]');
@@ -129,13 +158,62 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
      }catch(error){if(form.isConnected)toast(error.message)}
    };
  }
+ function mountFinalReply(form,room){
+   const {responseVersionId:version,responseFile:file,responsePage:page}=form.elements;
+   const status=form.querySelector('[data-revision-view]');
+   file.onchange=()=>{
+     const material=form.responseFiles?.find(row=>row.id===file.value);
+     page.closest('label').hidden=material?.type!=='pdf';page.disabled=material?.type!=='pdf';
+     page.value='1';page.max=material?.pdfPageCount||2000;
+     const view=material&&savedEvidence(room.id,version.value,material.id);
+     status.textContent=view?'将附上此模型已记住的视角。':'';
+   };
+   version.onchange=async()=>{
+     const id=version.value;
+     form.responseFiles=[];file.replaceChildren(new Option('打开这一版',''));file.closest('label').hidden=true;file.onchange();
+     if(!id)return;
+     status.textContent='读取改稿材料…';
+     try{
+       const target=await readVersion(id,room);
+       if(!form.isConnected||id!==version.value)return;
+       form.responseFiles=target.snapshot.files;
+       file.replaceChildren(new Option('打开这一版',''),...form.responseFiles.map(row=>new Option(row.name,row.id)));
+       file.closest('label').hidden=!form.responseFiles.length;file.onchange();
+     }catch(error){if(form.isConnected&&id===version.value)status.textContent=error.message}
+   };
+ }
  function dispose(){closePdf?.();closePdf=null;mountId++;viewer?.dispose();viewer=null;referenceViewer?.dispose();referenceViewer=null}
  const login=()=>`<a class="btn primary" href="/login?return_to=${encodeURIComponent('/'+location.hash)}" target="_top">登录后继续</a>`;
- async function refresh(id){const stamp=navigation;loading=true;error='';try{const next=location.hash.startsWith('#/final/')?await finalView(id,'latest'):await api(roomUrl(id));if(stamp!==navigation)return;record=next;recordId=id;if(next.room.kind==='final'&&location.hash==='#/room/'+id)location.replace('#/final/'+id)}catch(e){if(stamp===navigation){error=e.message;record=null}}finally{if(stamp===navigation){loading=false;render()}}}
- async function refreshList(){const stamp=navigation;listLoading=true;try{const result=await api('/api/review-rooms');if(stamp===navigation){list=result.rooms;listError=''}}catch(e){if(stamp===navigation){list=[];listError=e.message}}finally{if(stamp===navigation){listLoading=false;render()}}}
+ async function refresh(id){const stamp=navigation;loading=true;error='';try{const next=location.hash.startsWith('#/final/')?await finalView(id,location.hash.split('/')[3]||'latest'):await api(roomUrl(id));if(stamp!==navigation)return;record=next;recordId=id;
+ const commentId=location.hash.split('/')[4],linked=commentId&&next.room.comments.find(row=>row.id===commentId);
+ if(linked&&next.room.kind==='final'){selected=linked.source;pdfPage=linked.imagePoint?.page||1}
+ if(next.room.kind==='final'&&location.hash==='#/room/'+id)location.replace('#/final/'+id)}catch(e){if(stamp===navigation){error=e.message;record=null}}finally{if(stamp===navigation){loading=false;render()}}}
+ async function refreshList(append=false){
+   if(listLoading)return;
+   const stamp=navigation;listLoading=true;
+   const params=new URLSearchParams({...listView,q:searchTerm});
+   if(append&&listCursor)params.set('cursor',listCursor);
+   try{
+     const [result,incoming]=await Promise.all([api('/api/review-rooms?'+params),
+       listView.view==='received'&&!append?api('/api/review-rooms/invitations'):null]);
+     if(stamp===navigation){
+       list=append?[...(list||[]),...result.rooms.filter(row=>!list?.some(item=>row.id===item.id))]:result.rooms;
+       listCursor=result.nextCursor;listError='';
+       if(incoming)pendingInvites=incoming.invitations;
+     }
+   }catch(e){if(stamp===navigation){list??=[];listError=e.message}}
+   finally{if(stamp===navigation){listLoading=false;render()}}
+ }
+ const moreRooms=()=>listCursor?`<button class="btn secondary" data-action="room-more-list" ${listLoading?'disabled':''}>加载更多评阅</button>`:'';
+ function searchRooms(){
+   return `<form id="room-directory-search" class="room-search"><label>按作品名查找 <input name="query" value="${esc(searchTerm)}" maxlength="100"></label><button class="btn secondary" type="submit">查找</button></form>`;
+ }
  function create(){const p=project();if(!p?.versions.length)return toast('先保存阶段快照，再创建评审室。');modal('邀请多方，评审一个明确的版本。','评审室只共享所选快照及其中的材料，不开放整个私人工作空间。',`<form id="room-create-form" data-project="${p.id}"><div class="form-field"><label>评审室名称</label><input name="title" required maxlength="100" value="${esc(p.name)} · 方案讨论"></div><div class="form-field"><label>共享版本</label><select name="versionId">${[...p.versions].reverse().map(v=>`<option value="${v.id}">V${v.number} · ${esc(v.label)}</option>`).join('')}</select></div><div class="callout">创建后可生成有期限的邀请链接。评审者邀请绑定邮箱；未被邀请的账号无法访问评审室。</div><div class="modal-actions"><button class="btn primary" type="submit">创建评审室</button></div></form>`)}
  async function createRoom(form){await save();const d=Object.fromEntries(new FormData(form)),r=await api('/api/review-rooms',{method:'POST',body:JSON.stringify({...d,projectId:form.dataset.project})});record=r;recordId=r.room.id;list=null;selected='report';closeModal();location.hash='#/room/'+r.room.id;render()}
- function page(final=false,tab='mine'){if(final){if(list===null&&!listLoading)queueMicrotask(refreshList);if(listError)return `<div class="work-empty">${esc(listError)} ${login()} <button data-action="room-refresh-list">刷新</button></div>`;return list===null?'<p class="work-empty">正在读取评审…</p>':finalList(list,['received','trash'].includes(tab)?tab:'mine')}if(list===null&&!listLoading)queueMicrotask(refreshList);return `<div class="page-heading"><div><h1>概念讨论</h1><p>围绕共享的作品版本提出问题、回应和复核。</p></div><button class="btn primary" data-action="room-create">创建评审室</button></div><div class="notice blue">评审权限来自项目所有者的邀请。评审者邀请绑定邮箱；只读访客无法评论。公开网站不会公开私人项目。</div>${listError?`<div class="empty">${esc(listError)}<br>${login()}</div>`:listLoading?'<div class="empty">正在读取评审室…</div>':`<div class="room-grid">${(list||[]).filter(r=>r.kind!=='final').map(r=>`<article class="panel"><span class="tag blue">${roles[r.role]}</span><h2>${esc(r.title)}</h2><p>${esc(r.course)} · V${r.versionNumber} · ${r.comments} 条讨论</p><p>${taskLabels(r.tasks)}${r.tasks?.unread?' · 未读 ' + r.tasks.unread:''}</p><p class="muted">${date(r.createdAt)}</p><a class="btn secondary" href="#/room/${r.id}">进入评审室 →</a></article>`).join('')||'<div class="empty">还没有评审室。项目所有者可从阶段版本创建；受邀评审者从邀请链接加入。</div>'}</div>`}<button class="btn text" data-action="room-refresh-list">刷新列表</button>`}
+ function page(final=false,tab='mine'){
+ if(!['received','trash'].includes(tab))tab='mine';
+ listView=final?{kind:'final',view:tab}:{kind:'concept',view:'all'};
+ if(final){if(list===null&&!listLoading)queueMicrotask(refreshList);if(listError)return `<div class="work-empty">${esc(listError)} ${login()} <button data-action="room-refresh-list">刷新</button></div>`;return list===null?'<p class="work-empty">正在读取评审…</p>':finalList(list,tab,{search:searchRooms(),more:moreRooms(),invitations:pendingInvites,searchTerm})}if(list===null&&!listLoading)queueMicrotask(refreshList);return `<div class="page-heading"><div><h1>概念讨论</h1><p>围绕共享的作品版本提出问题、回应和复核。</p></div><button class="btn primary" data-action="room-create">创建评审室</button></div><div class="notice blue">评审权限来自项目所有者的邀请。评审者邀请绑定邮箱；只读访客无法评论。公开网站不会公开私人项目。</div>${listError?`<div class="empty">${esc(listError)}<br>${login()}</div>`:listLoading?'<div class="empty">正在读取评审室…</div>':`<div class="room-grid">${(list||[]).filter(r=>r.kind!=='final').map(r=>`<article class="panel"><span class="tag blue">${roles[r.role]}</span><h2>${esc(r.title)}</h2><p>${esc(r.course)} · V${r.versionNumber} · ${r.comments} 条讨论</p><p>${taskLabels(r.tasks)}${r.tasks?.unread?' · 未读 ' + r.tasks.unread:''}</p><p class="muted">${date(r.createdAt)}</p><a class="btn secondary" href="#/room/${r.id}">进入评审室 →</a></article>`).join('')||'<div class="empty">还没有评审室。项目所有者可从阶段版本创建；受邀评审者从邀请链接加入。</div>'}</div>`}${moreRooms()}<button class="btn text" data-action="room-refresh-list">刷新列表</button>`}
  function room(id){
    if(recordId!==id&&!loading){recordId=id;record=null;selected='report';discussionFilter='all';queueMicrotask(()=>refresh(id))}
    if(!record)return `<div class="empty">${error?esc(error):'正在读取共享版本…'}${error?'<br>'+login()+'<button class="btn secondary" data-action="room-refresh">重新读取</button>':''}</div>`;
@@ -166,7 +244,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    }
    return result;
  }
- function comment(source,point,imagePoint=null,planAnchor=null){if(record?.room.role!=='reviewer')return;modal('留下一个有依据的问题',esc(sourceLabel(viewing(),source))+(point?' · 已绑定模型位置与视角':imagePoint?' · 已绑定图纸位置':''),`<form id="room-comment-form" data-source="${source}"><div class="form-field"><label>讨论类型</label><select name="kind"><option>问题</option><option>批注</option><option>修改任务</option></select></div><div class="form-field"><label>问题或意见</label><textarea name="text" required maxlength="4000"></textarea></div><div class="form-field"><label>建议补充的材料或后续任务</label><textarea name="task" maxlength="1000"></textarea></div><div class="modal-actions"><button class="btn primary" type="submit">发布到评审室</button></div></form>`);document.querySelector('#room-comment-form')._point=point||null;const form=document.querySelector('#room-comment-form');
+ function comment(source,point,imagePoint=null,planAnchor=null){if(record?.room.role!=='reviewer')return;modal('留下一个有依据的问题',esc(sourceLabel(viewing(),source))+(point?' · 已绑定模型位置与视角':imagePoint?' · 已绑定图纸位置':''),`<form id="room-comment-form" data-source="${source}"><div class="form-field"><label>讨论类型</label><select name="kind"><option>问题</option><option>批注</option><option>修改任务</option></select></div>${record.room.kind==='final'?'<div class="form-field"><label>处理方式<select name="expectation"><option value="required">需回应</option><option value="suggestion">建议</option></select></label></div>':''}<div class="form-field"><label>问题或意见</label><textarea name="text" required maxlength="4000"></textarea></div><div class="form-field"><label>建议补充的材料或后续任务</label><textarea name="task" maxlength="1000"></textarea></div><div class="modal-actions"><button class="btn primary" type="submit">发布到评审室</button></div></form>`);document.querySelector('#room-comment-form')._point=point||null;const form=document.querySelector('#room-comment-form');
  form._imagePoint=imagePoint;form._anchor=planAnchor;form._versionId=viewing().version.id}
  async function setRoomTrash(id,trashed){
    const {etag:version}=await finalView(id,'latest');
@@ -176,27 +254,51 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    toast(trashed?'作品已移到回收站。':'作品已恢复。');
  }
  async function submit(form){const d=Object.fromEntries(new FormData(form));
+ if(form.id==='room-ai-selection-form'){
+   const current=record,room=current.room;
+   form.querySelector('output').textContent='正在读取所选图页…';
+   const pdfSelections=await chosenReviewSources(form,room);
+   if(!form.isConnected||current!==record)return;
+   const selection=new FormData(form).getAll('view');
+   const views=rememberedAiViews(room).filter(view=>selection.includes(view.fileId)).slice(0,3);
+   closeModal();await runFinalAi(current,{pdfSelections,views});return;
+ }
  if(form.id==='room-final-trash-form')return setRoomTrash(form.dataset.id,true);
+ if(form.id==='room-directory-search'){
+   searchTerm=d.query.trim();listCursor=null;await refreshList();return;
+ }
  if(form.id==='room-final-revision-form'){
    const room=record.room,stamp=navigation;
    try{
      const data=await finalRevisionData(form,api);
      if(stamp!==navigation||record?.room.version.id!==room.version.id)throw Error('评阅版本已切换，请重新打开修订窗口。');
      await mutate('versions',data);
+     form.resume?.finish();
      if(stamp!==navigation)return;
      selected='report';pdfPage=1;comparison=null;finalTab='teacher';closeModal();render();toast('修订版已提交。');
    }catch(error){form.querySelector('output').textContent=error.message;throw error}
    return;
  }
  if(['room-share-revision-form','room-capture-revision-form'].includes(form.id))return shareRevision(form,d);
- if(form.id==='room-verdict-form'){await mutate('verdict',{decision:d.decision,text:d.text,versionId:form.dataset.version,requestId:form._requestId||=crypto.randomUUID()});closeModal();render();return}if(form.id==='room-create-form')return createRoom(form);if(form.id==='room-invite-form'){const result=await mutate('invites',d);render();modal('邀请链接已生成','请将链接分享给受邀者。撤销或到期后，已加入的账号也将失去访问权限。',`<div class="form-field"><label>邀请链接</label><input readonly id="room-invite-url" value="${esc(result.inviteUrl)}"></div><div class="modal-actions"><button class="btn primary" data-action="room-copy">复制链接</button></div>`);return}if(form.id==='room-comment-form')await mutate('comments',{...d,source:form.dataset.source,point:form._point,imagePoint:form._imagePoint,
+ if(form.id==='room-verdict-form'){const rubric=reviewCriteria.map(([id])=>({id,note:d['rubric-'+id]||'',score:d['score-'+id]===''||d['score-'+id]===undefined?null:Number(d['score-'+id])}));
+ await mutate('verdict',{decision:d.decision,text:d.text,versionId:form.dataset.version,rubric,requestId:form._requestId||=crypto.randomUUID()});closeModal();render();return}if(form.id==='room-create-form')return createRoom(form);if(form.id==='room-invite-form'){const result=await mutate('invites',d);render();modal('邀请链接已生成','请将链接分享给受邀者。撤销或到期后，已加入的账号也将失去访问权限。',`<div class="form-field"><label>邀请链接</label><input readonly id="room-invite-url" value="${esc(result.inviteUrl)}"></div><div class="modal-actions"><button class="btn primary" data-action="room-copy">复制链接</button></div>`);return}if(form.id==='room-comment-form')await mutate('comments',{...d,...(d.expectation==='suggestion'?{requiresReply:false}:{}),source:form.dataset.source,point:form._point,imagePoint:form._imagePoint,
    requestId:form._requestId||=crypto.randomUUID(),versionId:form._versionId,anchor:form._anchor});else if(form.id==='room-reply-form'){
    const r=record.room;
    const input=form.elements.supplement;
    const files=input?.files.length?await uploadFinalFiles([...input.files],api,()=>{},form.uploadCache||=new Map()):[];
    if(record?.room.id!==r.id||r.kind==='final'&&record.room.version.id!==form.dataset.version)throw Error('评阅版本已切换，请重新打开回应窗口。');
    const payload={text:d.text,commentId:form.dataset.id,files,...(r.kind==='final'?{versionId:form.dataset.version,requestId:form._requestId||=crypto.randomUUID()}:{})};
-   if(r.kind!=='final'){
+   if(r.kind==='final'){
+     payload.decision=d.decision;
+     if(d.responseVersionId){
+       payload.responseVersionId=d.responseVersionId;
+       if(d.responseFile){
+         const material=form.responseFiles?.find(row=>row.id===d.responseFile);
+         const view=replyViews.get(viewKey(r.id,d.responseVersionId,d.responseFile));
+         payload.responseMaterial={fileId:d.responseFile,...(material?.type==='pdf'&&d.responsePage?{page:Number(d.responsePage)}:{}),...view};
+       }
+     }
+   }else{
      const c=r.comments.find(c=>c.id===form.dataset.id);
      if(!c)throw Error('该问题已不可用，请刷新讨论。');
      Object.assign(payload,{decision:d.decision,requestId:form._requestId||=crypto.randomUUID()});
@@ -209,8 +311,38 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    }
    await mutate('reply',payload);
  }else return;closeModal();render();toast('评审记录已保存。')}
+ function requiredReviewComments(room){
+   const rows=room.comments.filter(c=>c.canResolve&&c.requiresReply!==false&&c.status!=='已完成');
+   return rows.length?`<details><summary>本轮待处理意见（${rows.length} 条）</summary><ul>${rows.map(c=>`<li>${esc(c.text)}</li>`).join('')}</ul></details>`:'';
+ }
+ function rememberedAiViews(room){
+   return room.version.snapshot.files.map(file=>savedEvidence(room.id,room.version.id,file.id)).filter(Boolean);
+ }
+ async function runFinalAi(original,{views=[],pdfSelections}={}){
+   const r=original.room,pending=aiKey(r);
+   if(aiPending.has(pending))return;
+   aiPending.add(pending);render();
+   const scope=JSON.stringify([pdfSelections?.map(row=>[row.fileId,...row.pages.map(page=>page.page)]),views.map(row=>[row.fileId,row.camera])]);
+   const key='final-ai-'+pending+'-'+scope,requestId=sessionStorage.getItem(key)||crypto.randomUUID();sessionStorage.setItem(key,requestId);
+   try{
+     const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':original.etag},body:JSON.stringify({
+       kind:'review',projectId:'final-'+r.id,finalRoomId:r.id,submissionVersionId:r.version.id,requestId,views,pdfSelections
+     })});
+     if(run.status==='failed'){sessionStorage.removeItem(key);throw Error(run.error||'生成失败，请重试。')}
+     if(run.status==='running')toast('任务仍在处理，稍后可刷新查看。');
+   }catch(error){if(error.status)sessionStorage.removeItem(key);throw error}
+   finally{aiPending.delete(pending);if(record?.room.id===r.id&&record.room.version.id===r.version.id&&!readingRevision)await selectFinalVersion(r.version.id,true)}
+ }
  async function action(a,b){
- if(a==='room-final-trash'){
+ if(a==='room-accept-invitation'){
+   b.disabled=true;
+   try{
+     const result=await api(roomUrl(b.dataset.room)+'/accept-invitation',{method:'POST',body:JSON.stringify({inviteId:b.dataset.id})});
+     location.hash='#/final/'+result.roomId;
+   }finally{b.disabled=false}
+ }
+ else if(a==='room-more-list')await refreshList(true);
+ else if(a==='room-final-trash'){
    const row=list?.find(item=>item.id===b.dataset.id&&item.role==='owner');
    if(!row)return;
    modal('将作品移到回收站？',esc(row.title)+' · 受邀老师暂时无法打开。恢复后，有效邀请将再次可用。',`<form id="room-final-trash-form" data-id="${esc(row.id)}"><div class="modal-actions"><button class="btn primary" type="submit">移到回收站</button></div></form>`);
@@ -235,6 +367,12 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
  else if(a==='room-final-revise'){
    const r=record.room;
    modal('提交修订版','基于 V'+r.version.number+'，选好新一版评阅的完整材料。',finalRevisionFields(r));
+   mountUploadResume(document.querySelector('#room-final-revision-form'),account(),r.id+'/'+r.version.id);
+ }
+ else if(a==='room-compare-drawings'){
+   const r=record.room;
+   modal('对照两版图纸','配对图纸页后，可同步查看两版。',drawingCompareFields(r),true);
+   mountDrawingCompare(document.querySelector('#review-drawing-compare'),r,id=>readVersion(id,r),selected,pdfPage);
  }
  else if(a==='room-final-compare'){
    if(comparison){comparison=null;render();return}
@@ -248,19 +386,23 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    comparison={number:previous.version.number,file,base:revisionBase(previous),camera:point?.camera};render();
  }
  else if(a==='room-final-invite'){modal('邀请老师评阅',esc(record.room.title),invites(record.room));mountMentorPicker(document.querySelector('#room-invite-form'),api)}
- else if(a==='room-final-verdict'){const r=record.room;modal('发布教师总评',esc(r.title)+' · V'+r.version.number,`<form id="room-verdict-form" data-version="${esc(r.version.id)}" class="submission-fields"><label>审查结论<select name="decision"><option>已评阅</option><option>需补充</option><option>需修改</option></select></label><label>教师评语<textarea name="text" required rows="5" maxlength="4000"></textarea></label><button class="btn primary" type="submit">发布总评</button></form>`)}
+ else if(a==='room-final-verdict'){const r=record.room;modal('发布教师总评',esc(r.title)+' · V'+r.version.number,`<form id="room-verdict-form" data-version="${esc(r.version.id)}" class="submission-fields"><label>审查结论<select name="decision"><option>已评阅</option><option>需补充</option><option>需修改</option></select></label><label>教师评语<textarea name="text" required rows="5" maxlength="4000"></textarea></label>
+   ${requiredReviewComments(r)}
+   <details ${r.course?.rubric?'open':''}><summary>建筑设计量规（选填）</summary>
+     ${reviewCriteria.map(([id,label])=>`<fieldset class="review-rubric"><legend>${label}</legend>
+         <label>反馈<textarea name="rubric-${id}" maxlength="1200" rows="2"></textarea></label>
+         <label>评分（0 至 5）<input type="number" name="score-${id}" min="0" max="5" step="1"></label>
+       </fieldset>`).join('')}
+   </details><button class="btn primary" type="submit">发布总评</button></form>`)}
+ else if(a==='room-ai-select'){
+   const r=record.room;
+   modal('选择点评材料',esc(r.title),aiSelectionFields(r,rememberedAiViews(r)));
+ }
  else if(a==='room-final-ai'){
-   const original=record,r=original.room;
-   const modelFile=document.querySelector('#room-model')?.dataset.file;
-   const resultId=r.version.snapshot.files.find(f=>f.id===modelFile)?.conversion?.resultId;
-   const modelViews=viewer&&resultId?viewer.captureViews().map(v=>({...v,fileId:modelFile,resultId})):[];
-   const pending=aiKey(r);if(aiPending.has(pending))return;aiPending.add(pending);render();
-   const key='final-ai-'+pending,requestId=sessionStorage.getItem(key)||crypto.randomUUID();sessionStorage.setItem(key,requestId);
-   try{const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':original.etag},body:JSON.stringify({kind:'review',projectId:'final-'+r.id,finalRoomId:r.id,submissionVersionId:r.version.id,requestId,views:modelViews})});
-     if(run.status==='failed'){sessionStorage.removeItem(key);throw Error(run.error||'生成失败，请重试。')}
-     if(run.status==='running')toast('任务仍在处理，稍后可刷新查看。');
-   }catch(e){if(e.status)sessionStorage.removeItem(key);throw e}
-   finally{aiPending.delete(pending);if(record?.room.id===r.id&&record.room.version.id===r.version.id&&!readingRevision)await selectFinalVersion(r.version.id,true)}
+   const r=record.room,fileId=document.querySelector('#room-model')?.dataset.file;
+   const resultId=r.version.snapshot.files.find(f=>f.id===fileId)?.conversion?.resultId;
+   const views=viewer&&resultId?viewer.captureViews().map(v=>({...v,fileId,resultId})):[];
+   await runFinalAi(record,{views});
  }
  else if(a==='room-final-ai-source'){
    const r=record.room,row=r.aiReview?.comments[Number(b.dataset.index)];
@@ -276,6 +418,28 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
  else if(a==='room-read-tasks'){
    const r=record.room,result=await api(roomUrl(r.id)+'/read-tasks',{method:'POST',body:JSON.stringify({eventIds:r.tasks.map(task=>task.id)})});
    if(record?.room.id===r.id){record.room.taskSummary=result.taskSummary;list=null;render()}
+ }
+ else if(a==='room-remember-view'){
+   const r=record.room;
+   const file=r.version.snapshot.files.find(row=>row.id===b.dataset.id);
+   if(!file?.conversion?.resultId||!viewer)return toast('请等待模型加载完成。');
+   const key=viewKey(r.id,r.version.id,file.id),{camera,thumbnail}=viewer.snapshot();
+   replyViews.set(key,{resultId:file.conversion.resultId,camera});
+   const evidence={fileId:file.id,resultId:file.conversion.resultId,camera,dataUrl:thumbnail,label:file.name+' · 已记住视角'};
+   aiViews.set(key,evidence);
+   if(account())try{sessionStorage.setItem(storedKey(r.id,r.version.id,file.id),JSON.stringify(evidence))}catch{}
+   toast('已记住此版视角。回应原意见时选择这份模型即可附上。');
+ }
+ else if(a==='room-final-locate-reply'){
+   const reply=record.room.comments.find(c=>c.id===b.dataset.id)?.replies.find(row=>row.id===b.dataset.reply);
+   if(!reply?.responseVersionId)return;
+   await selectFinalVersion(reply.responseVersionId);
+   const ref=reply.responseMaterial;
+   if(ref&&record?.room.version.id===reply.responseVersionId){
+     selected=ref.fileId;pdfPage=ref.page||1;render();
+     const el=document.querySelector('#room-model');
+     if(el&&ref.camera)el._restoreCamera=ref.camera;
+   }
  }
  else if(a==='room-locate-reply'){
    const reply=record.room.comments.find(c=>c.id===b.dataset.id)?.replies.find(reply=>reply.id===b.dataset.reply);
@@ -357,9 +521,10 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    },id=>{const c=r.comments.find(c=>c.id===id);viewer?.restore(c.point.camera);toast(c.text)});
    if(!active(el)){result.dispose();return}
    viewer=result;feedback(el)?.remove();
-   if(el._restoreCamera)viewer.restore(el._restoreCamera);
+   const linked=r.comments.find(row=>row.id===location.hash.split('/')[4]&&row.source===fileId);
+   if(el._restoreCamera||linked?.point?.camera)viewer.restore(el._restoreCamera||linked.point.camera);
  }catch(error){if(active(el))feedback(el).textContent='模型视图暂不可用。'+error.message}
  }
  let accepting=null;function invite(token){if(accepting!==token){accepting=token;error='';queueMicrotask(async()=>{try{const r=await api('/api/review-rooms/accept',{method:'POST',body:JSON.stringify({token})});list=null;recordId=null;location.hash=(r.kind==='final'?'#/final/':'#/room/')+r.roomId}catch(e){error=e.message;render()}})}return `<div class="empty"><h2>加入版本评审</h2><p>${esc(error||'正在验证邀请与登录账号…')}</p>${error?login():''}</div>`}
- return {onNavigate(){navigation++;revisionRequest++;readingRevision=false;activeRevision=null;comparison=null;clearDrawing();loading=false;listLoading=false;listError='';pdfPage=1;record=null;recordId=null;list=null;finalTab='teacher';error='';dispose()},page,room,invite,create,submit,action,mount,dispose};
+ return {onNavigate(){navigation++;revisionRequest++;readingRevision=false;activeRevision=null;comparison=null;clearDrawing();loading=false;listLoading=false;listError='';pdfPage=1;record=null;recordId=null;list=null;listCursor=null;searchTerm='';pendingInvites=[];finalTab='teacher';error='';dispose()},page,room,invite,create,submit,action,mount,dispose};
 }

@@ -62,3 +62,20 @@ export async function reviewCover(file) {
     return await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.8));
   }finally{await task.destroy()}
 }
+
+export async function extractChosenReviewPages(url,pages,limit){
+  const lib=await import('./vendor/pdf.mjs');
+  lib.GlobalWorkerOptions.workerSrc='/vendor/pdf.worker.mjs';
+  const task=lib.getDocument({url,cMapUrl:'/pdf-cmaps/',cMapPacked:true,standardFontDataUrl:'/pdf-fonts/',isEvalSupported:false});
+  try{
+    const pdf=await task.promise,result=[];
+    for(const page of pages){
+      if(page>pdf.numPages)throw Error('这份 PDF 有 '+pdf.numPages+' 页。');
+      const sheet=await pdf.getPage(page);
+      const content=await sheet.getTextContent();
+      const text=content.items.filter(row=>typeof row.str==='string').map(row=>row.str).join(' ').slice(0,limit);
+      result.push({page,text});limit-=text.length;sheet.cleanup();
+    }
+    return result;
+  }finally{await task.destroy()}
+}

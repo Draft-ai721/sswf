@@ -87,3 +87,43 @@ body { background:#f8f9f6; }
 .work-actions > summary { cursor:pointer; padding:7px 6px; color:#43554a; white-space:nowrap; font-size:.84rem; }
 .work-action-items { position:absolute; z-index:5; right:0; min-width:138px; padding:6px; background:#fff; border:1px solid var(--desk-border); border-radius:8px; box-shadow:0 6px 18px #15231918; }
 .work-action-items .btn { width:100%; justify-content:flex-start; white-space:nowrap; }
+
+.submit-page > p { margin:10px 0; color:#54615a; }
+.final-import { border:1px solid var(--desk-border); border-radius:6px; background:var(--desk-subtle); padding:10px 14px; }
+.final-import summary { cursor:pointer; min-height:32px; padding:6px 0; font-weight:600; }
+.final-import p { margin:7px 0; line-height:1.55; }
+.final-import a { text-decoration:underline; }
+.final-import [role=status]:empty { display:none; }
+.submission-form .final-import button[hidden] { display:none; }
+
+.submission-form .final-import [hidden] { display:none; }
+.room-search { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0 18px; }
+.room-search input { padding:8px; max-width:100%; border:1px solid var(--desk-border); border-radius:5px; }
+.review-task-group { margin:18px 0; }
+.review-task-group h2 { font-size:17px; font-weight:600; margin:0 0 8px; }
+
+.submission-fields [hidden] { display:none; }
+
+.drawing-compare-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; margin:7px 0; }
+.drawing-compare-controls label { min-width:0; }
+.drawing-compare-controls input[type=number] { width:60px; }
+.drawing-compare-controls select { max-width:min(200px,45vw); }
+.drawing-compare-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.drawing-compare-scroll { overflow:auto; max-height:50vh; background:#eef1ed; }
+.drawing-compare-scroll[hidden] { display:none; }
+.drawing-compare-scroll img { display:block; width:100%; height:auto; }
+.drawing-overlay { display:grid; }
+.drawing-overlay img { grid-area:1/1; }
+.drawing-overlay img+img { opacity:.51; }
+@media(max-width:640px){.drawing-compare-grid { grid-template-columns:minmax(0,1fr); } .drawing-compare-scroll { max-height:30vh; }}
+
+.submission-form [data-course-template] { grid-column:1/-1; background:var(--desk-subtle); border-radius:6px; padding:14px; }
+.submission-form [data-course-template] p { margin-top:6px; }
+.course-template-panel { margin-bottom:16px; }
+.course-template-panel > p { margin:8px 0 14px; }
+.course-template-row { margin:12px 0; }
+.course-template-row input { width:100%; }
+.review-rubric { margin:8px 0; border:1px solid var(--desk-border); }
+.review-rubric-summary { margin:8px 0; }
+.review-rubric-summary dt { font-weight:600; }
+.review-rubric-summary dd { margin:4px 0 10px; }

@@ -23,10 +23,11 @@ function imageBytes(dataUrl){const match=typeof dataUrl==='string'&&dataUrl.matc
 async function contextFor(p,course,data,bucket,prefix,config,readBody,finalRoom=false){const size=JSON.stringify(core(p,course)).length;if(size>60000)throw new AiError('本次文字材料超过 6 万字符，请精简汇报后再生成。',413,'context_limit');const sources=textSources(p,course);const attachments=[];const views=[];let bytesTotal=0;const selected=data.fileIds||[];if(!Array.isArray(selected)||selected.length>3||new Set(selected).size!==selected.length)throw new AiError('每次最多选择三份材料。',400,'bad_materials');
 for(const fileId of selected){const f=p.files.find(f=>f.id===fileId);if(!f)throw new AiError('所选材料不属于当前项目。',403,'foreign_material');let obj=await bucket.get(prefix+'files/'+fileId);if(!obj||(finalRoom?obj.customMetadata?.purpose!=='final':obj.customMetadata?.project!==p.id))throw new AiError('材料不存在或无权访问。',404,'material_missing');
 if(f.type==='skp'){const m=finalRoom?f.conversion||{}:await modelSnapshot(bucket,prefix,fileId);sources.push({id:'model-'+fileId,label:f.name+' · 模型元数据',readStatus:'metadata',category:f.category||'模型',purpose:f.purpose||'',versionLabel:f.versionLabel||'',text:JSON.stringify({filename:f.name,status:m.status,resultId:m.resultId,metadata:m.metadata||null}),fileId,resultId:m.resultId||null});continue}
-if(f.type==='pdf'&&typeof f.extractedText==='string'&&f.extractedText.trim())sources.push({id:'extracted-'+fileId,label:f.name+' · 浏览器提取文字（需核对）',readStatus:'text-extraction',fileId,text:f.extractedText.slice(0,12000)});
+if(f.type==='pdf'&&(!finalRoom||!data.pdfSelections?.some(row=>row.fileId===fileId))&&typeof f.extractedText==='string'&&f.extractedText.trim())sources.push({id:'extracted-'+fileId,label:f.name+' · 浏览器提取文字（需核对）',readStatus:'text-extraction',fileId,text:f.extractedText.slice(0,12000)});
 if(finalRoom&&f.type==='pdf'){
- for(const row of f.pdfPages||[])if(row.text.trim())sources.push({id:'text-'+fileId+'-'+row.page,label:f.name+' · 第 '+row.page+' 页提取文字',readStatus:'text-extraction',fileId,page:row.page,text:row.text});
- const preview=config.vision&&f.previewId&&await bucket.get(prefix+'files/'+f.previewId);
+ const requested=data.pdfSelections?.find(row=>row.fileId===fileId);
+ for(const row of requested?.pages||f.pdfPages||[])if(row.text.trim())sources.push({id:'text-'+fileId+'-'+row.page,label:f.name+' · 第 '+row.page+' 页提取文字',readStatus:'text-extraction',fileId,page:row.page,text:row.text});
+ const preview=config.vision&&(!requested||requested.pages.some(row=>row.page===1))&&f.previewId&&await bucket.get(prefix+'files/'+f.previewId);
  obj=preview?.customMetadata?.parentId===fileId?preview:null;
 }
 if(!config.vision||!obj||(config.provider==='deepseek'&&obj.customMetadata.type==='pdf')){sources.push({id:'file-'+fileId,label:f.name+' · 文件清单',readStatus:'list-only',category:f.category||'未分类',purpose:f.purpose||'',versionLabel:f.versionLabel||'',text:'存在文件 '+f.name+'，此条只提供文件名。',fileId});continue}
@@ -49,7 +50,25 @@ for(const view of data.views||[]){
  attachments.push({type:'input_text',text:'下一个模型视图的来源ID '+sourceId+'；视角 '+label+'，只代表当前视角可见的内容。'},{type:'input_image',detail:'low',image_url:view.dataUrl});
 }
 if(sources.length>100)throw new AiError('汇报段落过多，请合并为主要段落。',413,'context_limit');return {context:{projectId:p.id,projectName:p.name,isTeachingExample:p.demo===true,sources},attachments,views}}
-function finalCoverage(files,sources,views){
+function validatePdfSelections(files,selections){
+ if(!Array.isArray(selections)||selections.length>3)throw new AiError('点评图页选择无效。',400,'bad_pdf_selection');
+ let pages=0,characters=0;
+ const ids=new Set();
+ for(const selection of selections){
+   const file=files.find(row=>row.id===selection?.fileId&&row.type==='pdf');
+   if(!file||ids.has(file.id)||!Array.isArray(selection.pages)||!selection.pages.length)
+     throw new AiError('所选图页不属于本版 PDF。',400,'bad_pdf_selection');
+   ids.add(file.id);
+   const numbers=new Set();
+   for(const row of selection.pages){
+     if(!Number.isInteger(row?.page)||row.page<1||row.page>(file.pdfPageCount||2000)||numbers.has(row.page)||typeof row.text!=='string')
+       throw new AiError('所选图页无效。',400,'bad_pdf_selection');
+     numbers.add(row.page);pages++;characters+=row.text.length;
+   }
+ }
+ if(pages>10||characters>12000)throw new AiError('最多选择 10 页、共 12000 字。',400,'bad_pdf_selection');
+}
+function finalCoverage(files,sources,views,pdfSelections=[]){
  return files.map(file=>{
    const entries=sources.filter(s=>s.fileId===file.id);
    const text=entries.filter(s=>s.readStatus==='text-extraction');
@@ -57,6 +76,7 @@ function finalCoverage(files,sources,views){
    const modelViews=views.filter(v=>v.fileId===file.id).map(v=>({id:v.id,label:v.label}));
    return {fileId:file.id,name:file.name,type:file.type,textPages:text.map(s=>s.page).filter(Boolean),
      legacyText:text.some(s=>!s.page),pdfPageCount:file.pdfPageCount,pdfTruncated:file.pdfTruncated,
+     selectedPages:pdfSelections.find(row=>row.fileId===file.id)?.pages.map(row=>row.page)||[],
      imagePages:images.map(s=>s.derivedFrom?.page).filter(Boolean),imageSent:images.length>0,
      modelViews,metadataOnly:modelViews.length===0&&file.type==='skp',listOnly:!text.length&&!images.length&&file.type!=='skp'};
  });
@@ -122,7 +142,7 @@ if(match[2]==='preview'&&request.method==='POST'){
  if(!project)throw new AiError('项目不存在。',404,'project_missing');
  return await assistantPreview(bucket,prefix,request,old,project,run,await readJson(request,4000));
 }
-if(match[2]==='apply'&&request.method==='POST'){if(run.finalRoomId)throw new AiError('作品评阅记录已保存在作品中。',400,'final_review');if(run.kind==='followup')throw new AiError('追问回答独立保存在对话记录中，请自行判断和改写。',400,'followup_reference');if(run.status!=='succeeded')throw new AiError('本次生成尚未成功，不能写入工作台。',409,'not_ready');const old=await read(bucket,stateKey),p=old?.value.projects.find(p=>p.id===run.projectId);if(!p)throw new AiError('项目不存在。',404,'project_missing');
+if(match[2]==='apply'&&request.method==='POST'){if(run.finalRoomId)throw new AiError('作品评阅记录已保存在作品中。',400,'final_review');if(run.kind==='followup')throw new AiError('追问回答独立保存在对话记录中，请自行判断和改写。',400,'followup_reference');if(run.status!=='succeeded')throw new AiError('本次生成尚未成功，不能写入工作台。',409,'not_ready');const old=await read(bucket,stateKey),p=old?.value.projects.find(p=>p.id===run.projectId);if(!p)throw new AiError('项目不存在。',404,'project_missing');if(p.trashedAt)throw new AiError('请先恢复回收站中的草稿。',409,'project_archived');
 let proposalId='';
 if(run.kind==='assistant'){
  const data=request.body?await readJson(request,4000):{};
@@ -169,7 +189,8 @@ if(data.finalRoomId){
 const runKey=prefix+'ai/runs/'+data.requestId+'.json';
 const retry=previous=>{
  if((previous.finalRoomId||null)!==(data.finalRoomId||null)||previous.projectId!==data.projectId||previous.kind!==data.kind||(data.kind==='assistant'&&(previous.assistantInput!==data.assistantInput||JSON.stringify(previous.assistantSelection)!==JSON.stringify(data.assistantSelection)))||(['design','layout'].includes(data.kind)&&(previous.designStage!==data.designStage||previous.designObjective!==data.designObjective||previous.perspective!==data.perspective||(data.kind==='layout'&&JSON.stringify(previous.layoutCanvas)!==JSON.stringify(data.layoutCanvas))))||(data.kind==='followup'&&(previous.question!==data.question||previous.rootRunId!==data.rootRunId||previous.commentIndex!==data.commentIndex||previous.parentRunId!==(data.parentRunId||null)))||
-   (finalRoom&&(previous.submissionVersionId||finalRoom.value.version.id)!==data.submissionVersionId)){
+   (finalRoom&&((previous.submissionVersionId||finalRoom.value.version.id)!==data.submissionVersionId||
+     JSON.stringify(previous.pdfSelection||[])!==JSON.stringify((Array.isArray(data.pdfSelections)?data.pdfSelections:[]).map(row=>[row?.fileId,...(Array.isArray(row?.pages)?row.pages.map(page=>page?.page):[])]))))){
    throw new AiError('请求编号已用于其他任务。',409,'request_conflict');
  }
  return json({run:previous},previous.status==='running'?202:200);
@@ -180,8 +201,9 @@ let state,p;
 if(finalRoom){
  state={etag:finalRoom.etag,value:{course:finalRoom.value.course}};p={...finalSnapshot.snapshot,id:data.projectId};
  data.fileIds=p.files.map(f=>f.id);if(!c.vision)data.views=[];
+ if(data.pdfSelections!==undefined)validatePdfSelections(p.files,data.pdfSelections);
 }else{state=await read(bucket,stateKey);p=state?.value.projects.find(p=>p.id===data.projectId)}
-if(!p)throw new AiError('项目不存在或无权访问。',404,'project_missing');if(request.headers.get('If-Match')!==state.etag)throw new AiError('请先保存最新汇报，再生成AI内容。',409,'state_conflict');if(data.kind==='assistant'){const option=p.workflow?.options.find(o=>o.id===data.assistantSelection.optionId);if(!option||data.assistantSelection.spaceIds.some(id=>!option.plan?.spaces.some(s=>s.id===id)))throw new AiError('当前选择不属于此项目或已变化。',400,'assistant_selection_invalid')}if(data.kind==='layout'&&(!p.workflow?.program?.length||p.workflow.program.some(r=>!(requirementAreas(r).referenceEachM2>0))||p.workflow.program.reduce((n,r)=>n+r.count,0)>24))throw new AiError('布局生成需要已保存的正数功能面积，需求总数量最多24个；较大的项目可先手动推演。',400,'layout_program_required');if(!data.finalRoomId&&data.kind==='review'&&!p.report.trim())throw new AiError('请先写个人汇报稿，再发起点评。',400,'report_missing');
+if(!p)throw new AiError('项目不存在或无权访问。',404,'project_missing');if(p.trashedAt)throw new AiError('请先恢复回收站中的草稿。',409,'project_archived');if(request.headers.get('If-Match')!==state.etag)throw new AiError('请先保存最新汇报，再生成AI内容。',409,'state_conflict');if(data.kind==='assistant'){const option=p.workflow?.options.find(o=>o.id===data.assistantSelection.optionId);if(!option||data.assistantSelection.spaceIds.some(id=>!option.plan?.spaces.some(s=>s.id===id)))throw new AiError('当前选择不属于此项目或已变化。',400,'assistant_selection_invalid')}if(data.kind==='layout'&&(!p.workflow?.program?.length||p.workflow.program.some(r=>!(requirementAreas(r).referenceEachM2>0))||p.workflow.program.reduce((n,r)=>n+r.count,0)>24))throw new AiError('布局生成需要已保存的正数功能面积，需求总数量最多24个；较大的项目可先手动推演。',400,'layout_program_required');if(!data.finalRoomId&&data.kind==='review'&&!p.report.trim())throw new AiError('请先写个人汇报稿，再发起点评。',400,'report_missing');
 let prepared,thread={};if(data.kind==='followup'){
  if(!id(data.rootRunId)||!Number.isInteger(data.commentIndex)||typeof data.question!=='string'||!data.question.trim()||data.question.length>2000)throw new AiError('请填写有效的点评追问。',400,'bad_followup');
  const root=(await read(bucket,prefix+'ai/runs/'+data.rootRunId+'.json'))?.value;
@@ -194,7 +216,8 @@ let prepared,thread={};if(data.kind==='followup'){
  if(data.finalRoomId){
    thread.finalRoomId=data.finalRoomId;
    thread.submissionVersionId=finalSnapshot.id;
-   thread.coverage=finalCoverage(p.files,prepared.context.sources,prepared.views);
+   if(data.pdfSelections)thread.pdfSelection=data.pdfSelections.map(row=>[row.fileId,...row.pages.map(page=>page.page)]);
+   thread.coverage=finalCoverage(p.files,prepared.context.sources,prepared.views,data.pdfSelections);
    Object.assign(prepared.context,{submissionVersionId:finalSnapshot.id,versionNumber:finalSnapshot.number,coverage:thread.coverage});
    if(p.drawing)prepared.context.sources.push({id:'submitted-plan',label:'提交方案的平面数据',text:JSON.stringify(p.drawing.plan).slice(0,18000)});
  }if(['design','layout'].includes(data.kind)){thread={designStage:data.designStage,designObjective:data.designObjective,perspective:data.perspective};if(data.kind==='layout')Object.assign(thread,{layoutCanvas:data.layoutCanvas,layoutProgram:p.workflow.program.map(row=>({...row,area:requirementAreas(row).referenceEachM2,...requirementAreas(row)})),layoutRelationships:structuredClone(p.workflow.relationships||[])});Object.assign(prepared.context,thread);if(!p.workflow)prepared.context.sources.push({id:'workflow-'+data.designStage,label:DESIGN_STAGES[data.designStage-1].name,text:workflowStageText(p,data.designStage)})}if(data.kind==='assistant'){thread={assistantInput:data.assistantInput,assistantSelection:data.assistantSelection,assistantMessages:data.assistantMessages||[]};Object.assign(prepared.context,thread,{assistantFacts:assistantFacts(p,data.assistantSelection),studioProject:{name:p.name,workflow:{...emptyWorkflow(p),program:p.workflow.program,options:p.workflow.options}}})}const run={id:data.requestId,kind:data.kind,funding:c.managed?'website':c.personal?'personal':'shared',...thread,projectId:p.id,status:'running',provider:c.label,model:c.model,createdAt:now(),fingerprint:await fingerprint(p,state.value.course),sources:prepared.context.sources,views:prepared.views,teachingExample:p.demo===true,usage:null};

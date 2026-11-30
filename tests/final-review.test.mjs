@@ -361,7 +361,12 @@ test('Draft trash is private and server controlled, and restore retains snapshot
   const archived=await good('student',url,'POST',{trashed:true},saved.etag);
   assert.ok(archived.state.projects[0].trashedAt);
   assert.equal((await call('student','/api/snapshots','POST',snapshot,archived.etag)).status,404);
-  const obsolete=await good('student','/api/state','PUT',{...seed,projects:[]},archived.etag);
+  const edited=structuredClone(archived.state);
+  edited.projects[0].report='旧客户端尝试覆盖';
+  const attempt=await good('student','/api/state','PUT',edited,archived.etag);
+  assert.deepEqual((await good('student','/api/state')).state.projects[0],archived.state.projects[0]);
+  assert.equal((await call('student','/api/files?project='+draft.id+'&name=a.pdf','POST',{},attempt.etag)).status,409);
+  const obsolete=await good('student','/api/state','PUT',{...seed,projects:[]},attempt.etag);
   const restored=await good('student',url,'POST',{trashed:false},obsolete.etag);
   assert.equal(restored.state.projects[0].trashedAt,undefined);
   assert.equal(restored.state.projects[0].versions[0].id,saved.versionId);

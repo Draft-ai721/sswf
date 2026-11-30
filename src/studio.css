@@ -107,3 +107,12 @@
 .studio-canvas-history{margin:8px 0;border:1px solid #dce4d4;border-radius:6px;color:#526746;font-size:12px}
 .studio-canvas-history summary{padding:7px 9px;cursor:pointer}.studio-canvas-history summary span{margin-left:5px;color:#65755e}
 .studio-canvas-history[open]{padding-bottom:4px}.studio-canvas-history .studio-message{margin:3px 9px}
+
+.studio-canvas-welcome .primary { background:#245e50; color:white; border-color:#245e50; }
+
+.studio-history-search { display:flex; gap:8px; align-items:center; padding:4px 12px; }
+.studio-history-search input[type=search] { min-width:0; flex:1; padding:6px; }
+.studio-history-search label,.studio-layers label { display:flex; gap:6px; align-items:center; }
+.studio-layers { display:grid; gap:10px; }
+.studio-space-target { font-size:11px; white-space:nowrap; }
+.studio-message[hidden],.studio-canvas-history[hidden] { display:none; }
