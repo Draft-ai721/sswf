@@ -8,6 +8,7 @@ import {aiStatus,resolvedAiConfig,connectionApi} from './ai-connection.js';
 import {aiConfig,allowed,callProvider,AiError} from './ai-provider.js';
 import {modelSnapshot} from './models.js';
 import {finalVersion,finalReviewIndex} from './final-submissions.js';
+import {classroomGrant} from './classrooms.js';
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 const id=s=>typeof s==='string'&&/^[a-zA-Z0-9-]{1,80}$/.test(s);
 const now=()=>new Date().toISOString();
@@ -81,7 +82,7 @@ function finalCoverage(files,sources,views,pdfSelections=[]){
      modelViews,metadataOnly:modelViews.length===0&&file.type==='skp',listOnly:!text.length&&!images.length&&file.type!=='skp'};
  });
 }
-async function addIndex(bucket,key,run){for(let n=0;n<4;n++){const old=await read(bucket,key);const list=[{id:run.id,kind:run.kind,createdAt:run.createdAt},...(old?.value||[]).filter(x=>x.id!==run.id)].slice(0,40);if(await cas(bucket,key,old,list))return}throw new AiError('生成记录暂时无法登记，请稍后重试。',503,'storage_busy')}
+async function addIndex(bucket,key,run,readerPrefix){for(let n=0;n<4;n++){const old=await read(bucket,key);const list=[{id:run.id,kind:run.kind,createdAt:run.createdAt,...(readerPrefix?{readerPrefix}:{})},...(old?.value||[]).filter(x=>x.id!==run.id||x.readerPrefix!==readerPrefix)].slice(0,40);if(await cas(bucket,key,old,list))return}throw new AiError('生成记录暂时无法登记，请稍后重试。',503,'storage_busy')}
 async function reserve(bucket,key,runId,limit){const day=new Date(Date.now()+8*3600000).toISOString().slice(0,10);for(let n=0;n<4;n++){const old=await read(bucket,key);const value=old?.value.day===day?old.value:{day,count:0};if(value.activeUntil>Date.now())throw new AiError('已有AI任务正在进行，请等待其完成后再操作。',429,'busy');if(value.count>=limit)throw new AiError('今天已达到 '+limit+' 次生成尝试的限额，明天可继续。',429,'daily_limit');const next={day,count:value.count+1,activeRun:runId,activeUntil:Date.now()+85000};if(await cas(bucket,key,old,next))return}throw new AiError('生成请求过于密集，请稍后重试。',429,'busy')}
 async function release(bucket,key,runId){const old=await read(bucket,key);if(old?.value.activeRun===runId)await cas(bucket,key,old,{...old.value,activeRun:null,activeUntil:0})}
 
@@ -175,12 +176,20 @@ throw new AiError('不支持此操作。',405,'method_not_allowed')}
 if(url.pathname==='/api/ai/generate'&&request.method==='POST'){
 c=await resolvedAiConfig(env,bucket,prefix);if(!c.configured)throw new AiError('网站 AI 尚未启用，请联系管理员完成网站服务配置。',503,'not_configured');if(!allowed(c,request))throw new AiError('当前账号尚未获得AI调用权限，请联系网站管理者。',403,'ai_forbidden');
 const data=await readJson(request,3*1024*1024);if(!id(data.projectId)||!id(data.requestId)||!['draft','review','followup','design','layout','assistant'].includes(data.kind))throw new AiError('生成请求格式不正确。',400,'bad_request');if(['design','layout'].includes(data.kind)&&(!Number.isInteger(data.designStage)||data.designStage<1||data.designStage>6||typeof data.designObjective!=='string'||!data.designObjective.trim()||data.designObjective.length>2000||!DESIGN_PERSPECTIVES.includes(data.perspective)))throw new AiError('请明确设计阶段、生成目标与讨论视角。',400,'bad_design_request');if(data.kind==='layout'&&(!data.layoutCanvas||!['width','depth'].every(k=>typeof data.layoutCanvas[k]==='number'&&Number.isFinite(data.layoutCanvas[k])&&data.layoutCanvas[k]>=1&&data.layoutCanvas[k]<=1000)||data.designStage!==4))throw new AiError('请设置1至1000米的布局画布。',400,'bad_layout_request');if(data.kind==='layout')data.layoutCanvas={width:data.layoutCanvas.width,depth:data.layoutCanvas.depth};if(data.kind==='assistant'){if(typeof data.assistantInput!=='string'||!data.assistantInput.trim()||data.assistantInput.length>2000||!data.assistantSelection||!id(data.assistantSelection.optionId)||!Array.isArray(data.assistantSelection.spaceIds)||data.assistantSelection.spaceIds.length>10||data.assistantSelection.spaceIds.some(s=>!id(s))||!Array.isArray(data.assistantMessages||[])||(data.assistantMessages||[]).length>6||(data.assistantMessages||[]).some(m=>!['user','assistant'].includes(m.role)||typeof m.text!=='string'||m.text.length>2000))throw new AiError('对话或当前选择无效，请重新选择方案。',400,'assistant_request_invalid')}
-let finalRoom=null,finalSnapshot=null;
+let finalRoom=null,finalSnapshot=null,courseReview=null;
 if(data.finalRoomId){
  if(data.kind!=='review'||!id(data.finalRoomId)||data.projectId!=='final-'+data.finalRoomId)throw new AiError('作品评阅请求无效。',400,'bad_final');
  finalRoom=await read(bucket,'review-rooms/'+data.finalRoomId+'.json');
  const room=finalRoom?.value;
- if(room?.kind!=='final'||room.ownerPrefix!==prefix||room.trashedAt)throw new AiError('作品不存在或无权请求点评。',403,'foreign_final');
+ if(room?.kind!=='final'||room.trashedAt)throw new AiError('作品不存在或无权请求点评。',403,'foreign_final');
+ if(room.ownerPrefix!==prefix){
+   const scope=new URL(request.url);
+   scope.searchParams.set('classroom',data.classroom?.id||'');
+   scope.searchParams.set('task',data.classroom?.taskId||'');
+   courseReview=await classroomGrant(bucket,scope,request.headers.get('oai-authenticated-user-id'),room);
+   if(courseReview?.role!=='reviewer'||!courseReview.versions.includes(data.submissionVersionId))
+     throw new AiError('只能为已提交到本课程的版本发起点评。',403,'foreign_final');
+ }
  if(data.submissionVersionId!==undefined&&!id(data.submissionVersionId))throw new AiError('作品评阅版本无效。',400,'bad_final_version');
  data.submissionVersionId??=room.version.id;
  try{finalSnapshot=await finalVersion(bucket,room,data.submissionVersionId)}
@@ -199,7 +208,7 @@ const existing=await read(bucket,runKey);
 if(existing)return retry(existing.value);
 let state,p;
 if(finalRoom){
- state={etag:finalRoom.etag,value:{course:finalRoom.value.course}};p={...finalSnapshot.snapshot,id:data.projectId};
+ state={etag:finalRoom.etag,value:{course:courseReview?.course||finalRoom.value.course}};p={...finalSnapshot.snapshot,id:data.projectId};
  data.fileIds=p.files.map(f=>f.id);if(!c.vision)data.views=[];
  if(data.pdfSelections!==undefined)validatePdfSelections(p.files,data.pdfSelections);
 }else{state=await read(bucket,stateKey);p=state?.value.projects.find(p=>p.id===data.projectId)}
@@ -212,7 +221,7 @@ let prepared,thread={};if(data.kind==='followup'){
  const attachments=[];let total=0;for(const source of root.sources.filter(s=>s.attachmentType)){if(source.attachmentType==='pdf'&&c.provider==='deepseek')throw new AiError('原点评包含 PDF 原件，当前模型不能继续读取。请使用原服务，或选页转图后重新点评。',400,'pdf_unsupported');if(!c.vision)throw new AiError('当前模型不能读取原点评中的图像，请切换到支持图片的模型。',400,'vision_unsupported');const obj=await bucket.get(prefix+'files/'+source.fileId);if(!obj||obj.customMetadata?.project!==p.id)throw new AiError('原点评材料已不可用。',409,'material_missing');const bytes=await limitedBody(new Response(obj.body),4*1024*1024);total+=bytes.length;if(total>4*1024*1024||await hash(bytes)!==source.sha256)throw new AiError('原点评材料校验失败，请发起新一轮点评。',409,'source_changed');const mime=source.attachmentType==='jpg'?'jpeg':source.attachmentType;attachments.push({type:'input_text',text:'原始来源 '+source.id+'：'+source.label},source.attachmentType==='pdf'?{type:'input_file',filename:source.label,file_data:'data:application/pdf;base64,'+base64(bytes)}:{type:'input_image',detail:'low',image_url:'data:image/'+mime+';base64,'+base64(bytes)})}
  for(const v of root.views||[]){if(!c.vision)throw new AiError('当前模型无法继续分析原模型视图。',400,'vision_unsupported');attachments.push({type:'input_text',text:'原始视图 '+v.id+'：'+v.label},{type:'input_image',detail:'low',image_url:v.dataUrl})}
  prepared={context:{projectId:p.id,projectName:p.name,isTeachingExample:root.teachingExample,sources:root.sources,reviewComment:root.output.comments[data.commentIndex],conversation:[...conversation,{role:'student',text:data.question.trim()}]},attachments,views:root.views||[]};thread={sourceFingerprint:root.fingerprint,rootRunId:root.id,commentIndex:data.commentIndex,parentRunId:data.parentRunId||null,question:data.question.trim(),conversation};
- }else prepared=await contextFor(p,state.value.course,data,bucket,prefix,c,limitedBody,!!data.finalRoomId);
+ }else prepared=await contextFor(p,state.value.course,data,bucket,finalRoom?.value.ownerPrefix||prefix,c,limitedBody,!!data.finalRoomId);
  if(data.finalRoomId){
    thread.finalRoomId=data.finalRoomId;
    thread.submissionVersionId=finalSnapshot.id;
@@ -222,7 +231,7 @@ let prepared,thread={};if(data.kind==='followup'){
    if(p.drawing)prepared.context.sources.push({id:'submitted-plan',label:'提交方案的平面数据',text:JSON.stringify(p.drawing.plan).slice(0,18000)});
  }if(['design','layout'].includes(data.kind)){thread={designStage:data.designStage,designObjective:data.designObjective,perspective:data.perspective};if(data.kind==='layout')Object.assign(thread,{layoutCanvas:data.layoutCanvas,layoutProgram:p.workflow.program.map(row=>({...row,area:requirementAreas(row).referenceEachM2,...requirementAreas(row)})),layoutRelationships:structuredClone(p.workflow.relationships||[])});Object.assign(prepared.context,thread);if(!p.workflow)prepared.context.sources.push({id:'workflow-'+data.designStage,label:DESIGN_STAGES[data.designStage-1].name,text:workflowStageText(p,data.designStage)})}if(data.kind==='assistant'){thread={assistantInput:data.assistantInput,assistantSelection:data.assistantSelection,assistantMessages:data.assistantMessages||[]};Object.assign(prepared.context,thread,{assistantFacts:assistantFacts(p,data.assistantSelection),studioProject:{name:p.name,workflow:{...emptyWorkflow(p),program:p.workflow.program,options:p.workflow.options}}})}const run={id:data.requestId,kind:data.kind,funding:c.managed?'website':c.personal?'personal':'shared',...thread,projectId:p.id,status:'running',provider:c.label,model:c.model,createdAt:now(),fingerprint:await fingerprint(p,state.value.course),sources:prepared.context.sources,views:prepared.views,teachingExample:p.demo===true,usage:null};
 if(!await cas(bucket,runKey,null,run)){const other=await read(bucket,runKey);return retry(other.value)}
-const quotaKey=prefix+(c.managed?'ai/site-quota.json':'ai/quota.json'),siteLease=c.managed?await hash(prefix+run.id):null;let reserved=false,siteReserved=false;try{if(c.managed){await reserveSite(bucket,siteLease,c.siteDailyLimit);siteReserved=true}await reserve(bucket,quotaKey,run.id,c.dailyLimit);reserved=true;if(c.managed)await chargeSite(bucket,siteLease,c.siteDailyLimit);await addIndex(bucket,finalRoom?finalReviewIndex(prefix,data.finalRoomId,finalSnapshot.id):prefix+'ai/index/'+p.id+'.json',run);const result=await callProvider(c,data.kind,prepared.context,prepared.attachments,limitedBody);const done={...run,status:'succeeded',completedAt:now(),...result};await bucket.put(runKey,JSON.stringify(done),{httpMetadata:{contentType:'application/json'}});return json({run:done});}
+const quotaKey=prefix+(c.managed?'ai/site-quota.json':'ai/quota.json'),siteLease=c.managed?await hash(prefix+run.id):null;let reserved=false,siteReserved=false;try{if(c.managed){await reserveSite(bucket,siteLease,c.siteDailyLimit);siteReserved=true}await reserve(bucket,quotaKey,run.id,c.dailyLimit);reserved=true;if(c.managed)await chargeSite(bucket,siteLease,c.siteDailyLimit);await addIndex(bucket,finalRoom?finalReviewIndex(finalRoom.value.ownerPrefix,data.finalRoomId,finalSnapshot.id):prefix+'ai/index/'+p.id+'.json',run,courseReview?prefix:undefined);const result=await callProvider(c,data.kind,prepared.context,prepared.attachments,limitedBody);const done={...run,status:'succeeded',completedAt:now(),...result};await bucket.put(runKey,JSON.stringify(done),{httpMetadata:{contentType:'application/json'}});return json({run:done});}
 catch(e){const safe=e instanceof AiError?e:new AiError('生成记录暂时无法保存。请查看历史记录，避免重复调用。',503,'storage_error');await bucket.put(runKey,JSON.stringify({...run,status:'failed',completedAt:now(),error:safe.message,errorCode:safe.code}),{httpMetadata:{contentType:'application/json'}});throw safe}finally{try{if(reserved)await release(bucket,quotaKey,run.id)}finally{if(siteReserved)await releaseSite(bucket,siteLease)}}
 }
 throw new AiError('接口不存在。',404,'not_found');

@@ -1,4 +1,5 @@
 import {esc} from './materials.js';
+import {reviewEndpoint} from './classroom-links.js';
 import {readRequirementPage} from './studio-pdf.js';
 
 const eligible=file=>['pdf','png','jpg'].includes(file.type);
@@ -46,7 +47,7 @@ export function mountDrawingCompare(root,room,readVersion,activeFile,activePage)
  async function picture(side){
    const file=fileOf(side);
    if(!file)return null;
-   const url='/api/review-rooms/'+room.id+'/versions/'+side.version.id+'/files/'+file.id;
+   const url=reviewEndpoint(room.id)+'/versions/'+side.version.id+'/files/'+file.id;
    const img=new Image();img.alt=file.name;
    if(file.type==='pdf'){
      const page=Number(side.page.value);

@@ -116,3 +116,15 @@
 .studio-layers { display:grid; gap:10px; }
 .studio-space-target { font-size:11px; white-space:nowrap; }
 .studio-message[hidden],.studio-canvas-history[hidden] { display:none; }
+.studio-sculpt-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem;padding:.5rem .75rem;background:#f6f8ef;border-bottom:1px solid #dce2d4}
+.studio-sculpt-tools label{display:flex;align-items:center;gap:.4rem}
+.studio-sculpt-tools [role=status]{font-size:.8rem;color:#4a5846}
+[data-sculpt]{cursor:grab}
+[data-sculpt]:focus-visible{stroke:#264e7a;stroke-width:2}
+.studio-sculpt-more label,.studio-sculpt-section label{display:inline-flex;margin-left:.4rem}
+.studio-sculpt-more summary,.studio-sculpt-section summary{cursor:pointer}
+#studio-sculpt-step{width:5rem}
+[data-sculpt-section-view]{display:flex;gap:.55rem;align-items:center}
+[data-sculpt-section-view] svg{width:clamp(8rem,34vw,16rem);height:5rem;background:#fffef7}
+.classroom-issue{display:block;font-size:.86rem;text-decoration:underline}
+[data-frozen-drawing] .drawing-version-pin{cursor:pointer}

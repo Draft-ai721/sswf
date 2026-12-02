@@ -2,8 +2,10 @@ import {esc} from './materials.js';
 import {planSvg,axonSvg,axonProjection} from '../shared/space-planning.js';
 
 export const decisions={adopt:'采纳',partial:'部分采纳',defer:'暂缓',retain:'保留原方案'};
-export const revisionBase=room=>'/api/review-rooms/'+room.id+
-  (room.revisionSelected?'/versions/'+room.version.id:'');
+import {reviewEndpoint} from './classroom-links.js';
+
+export const revisionBase=room=>reviewEndpoint(room.id)+
+  (room.revisionSelected||reviewEndpoint(room.id).startsWith('/api/classrooms/')?'/versions/'+room.version.id:'');
 
 export function taskLabels(summary){
   return Object.entries(summary?.counts||{}).filter(([,count])=>count)

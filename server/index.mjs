@@ -9,7 +9,7 @@ import {openDatabase,SqliteBucket} from './storage.mjs';
 import {Auth,safeReturn} from './auth.mjs';
 import {api,pauseWorkspaceWrites,workspaceReadOnly} from '../worker/api.js';
 import {pilotRecorder,releaseRevision} from './pilot-events.mjs';
-const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8','.bcmap':'application/octet-stream','.pfb':'application/octet-stream','.ttf':'font/ttf'};
+const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.txt':'text/plain; charset=utf-8','.bcmap':'application/octet-stream','.pfb':'application/octet-stream','.ttf':'font/ttf'};
 const CSP="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 async function persistentSecret(path,make){try{return (await readFile(path,'utf8')).trim()}catch(e){if(e.code!=='ENOENT')throw e;const secret=make();try{await writeFile(path,secret,{mode:0o600,flag:'wx'});return secret}catch(e){if(e.code!=='EEXIST')throw e;return (await readFile(path,'utf8')).trim()}}}
@@ -49,6 +49,8 @@ export async function createStudioServer(options={}){
   let pathname;try{pathname=decodeURIComponent(u.pathname)}catch{return new Response('Invalid path',{status:400})}
   if(['login','register','setup','activate','account'].some(p=>pathname==='/'+p))pathname='/account.html';
   if(pathname==='/')pathname='/index.html';
+  if(pathname==='/entrance')return new Response(null,{status:308,headers:{Location:'/entrance/'}});
+  if(pathname==='/entrance/')pathname='/entrance/index.html';
   if(pathname==='/downloads/workshop.zip'){try{const body=Buffer.from(await readFile(resolve(publicDir,'downloads/workshop.zip.base64'),'utf8'),'base64');return new Response(request.method==='HEAD'?null:body,{headers:{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="gongchuang-workshop-html.zip"'}})}catch{return new Response('Not found',{status:404})}}
   const file=resolve(publicDir,'.'+pathname);if(!file.startsWith(publicDir+sep)||pathname.includes('\0'))return new Response('Not found',{status:404});
   try{const data=await readFile(file),ext=file.slice(file.lastIndexOf('.'));return new Response(request.method==='HEAD'?null:data,{headers:{'Content-Type':MIME[ext]||'application/octet-stream','Content-Length':String(data.length),'Cache-Control':'public, max-age=0, must-revalidate','Content-Security-Policy':CSP,'X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin'}})}catch(e){if(['ENOENT','EISDIR','ENOTDIR'].includes(e.code))return new Response('Not found',{status:404});throw e}

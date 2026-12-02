@@ -43,18 +43,21 @@ async function submittedFiles(bucket,prefix,items,parent=[]){
   return files;
 }
 
+function submittedDrawing(state,{projectId,versionId,optionId}){
+  const version=state?.projects.find(p=>p.id===projectId&&!p.trashedAt)?.versions.find(v=>v.id===versionId);
+  const option=version?.snapshot.workflow?.options.find(o=>o.id===optionId);
+  if(!option?.plan)throw new RoomError('请选择已保存版本中的一个平面方案。');
+  const {underlay,...geometry}=option.plan;
+  return {title:option.title,plan:geometry,program:(version.snapshot.workflow.program||[]).map(({id,name})=>({id,name}))};
+}
+
 export async function createFinalSubmission(bucket,prefix,data,state){
   const title=typeof data.title==='string'&&data.title.trim(),focus=data.focus??'';
   if(!title||title.length>100||typeof focus!=='string'||focus.length>3000)throw new RoomError('请填写作品名称，关注问题最多 3000 字。');
   const course={name:'作品评阅',brief:'',focus:''};
   let files=[],drawing;
-  if(data.versionId){
-    const version=state?.projects.find(p=>p.id===data.projectId&&!p.trashedAt)?.versions.find(v=>v.id===data.versionId);
-    const option=version?.snapshot.workflow?.options.find(o=>o.id===data.optionId);
-    if(!option?.plan)throw new RoomError('请选择已保存版本中的一个平面方案。');
-    const {underlay,...geometry}=option.plan;
-    drawing={title:option.title,plan:geometry,program:(version.snapshot.workflow.program||[]).map(({id,name})=>({id,name}))};
-  }else files=await submittedFiles(bucket,prefix,data.files);
+  if(data.versionId)drawing=submittedDrawing(state,data);
+  else files=await submittedFiles(bucket,prefix,data.files);
   const id=crypto.randomUUID(),createdAt=new Date().toISOString();
   const snapshot={id,name:title,description:focus,goal:'',users:'',report:focus,reason:'',evidence:'',reflection:'',files,feedback:[],questions:[]};
   if(drawing)snapshot.drawing=drawing;
@@ -74,7 +77,7 @@ export async function finalVersion(bucket,room,versionId=room.version.id){
   })}};
 }
 
-export async function addFinalVersion(bucket,room,data,id){
+export async function addFinalVersion(bucket,room,data,id,state){
   if(data.parentVersionId!==finalLatest(room))throw new RoomError('已有更新的提交，请从最新版本重新选择材料。',409);
   if((room.sharedVersions||[]).length>=30)throw new RoomError('已达到 30 次修订上限，请发起新一轮终评。');
   const note=typeof data.note==='string'&&data.note.trim();
@@ -83,11 +86,13 @@ export async function addFinalVersion(bucket,room,data,id){
   const focus=data.focus??parent.snapshot.description;
   if(typeof focus!=='string'||focus.length>3000)throw new RoomError('设计说明最多 3000 字。');
   const keepDrawing=data.keepDrawing===true;
-  if(keepDrawing&&(!parent.snapshot.drawing||data.files?.length))throw new RoomError('请选择沿用平面方案或提交文件。');
-  const files=keepDrawing?[]:await submittedFiles(bucket,room.ownerPrefix,data.files,parent.snapshot.files);
-  const {drawing,...snapshot}=parent.snapshot;
+  if(keepDrawing&&!parent.snapshot.drawing)throw new RoomError('上一版没有可沿用的平面方案。');
+  if((keepDrawing||data.drawingVersionId)&&data.files?.length)throw new RoomError('请选择一个平面方案或上传文件。');
+  const drawing=data.drawingVersionId?submittedDrawing(state,{...data,versionId:data.drawingVersionId}):keepDrawing?parent.snapshot.drawing:null;
+  const files=drawing?[]:await submittedFiles(bucket,room.ownerPrefix,data.files,parent.snapshot.files);
+  const {drawing:previousDrawing,...snapshot}=parent.snapshot;
   await storeSharedRevision(bucket,room,{id,number:parent.number+1,parentVersionId:parent.id,label:'修订提交',note,
-    createdAt:new Date().toISOString(),createdBy:'学生',snapshot:{...snapshot,description:focus,report:focus,files,...(keepDrawing?{drawing}:{})}});
+    createdAt:new Date().toISOString(),createdBy:'学生',snapshot:{...snapshot,description:focus,report:focus,files,...(drawing?{drawing}:{})}});
 }
 
 export function finalVerdictHistory(room,versionId){
@@ -120,14 +125,23 @@ export function reviewImageBytes(data,limit=850000){
 }
 
 // Return only published evidence references. Full provider input stays in the owner's run record.
-export async function finalAiResult(bucket,room,versionId=room.version.id){
+export async function publishedReviewRuns(bucket,room,versionId){
   const versionIndex=await bucket.get(finalReviewIndex(room.ownerPrefix,room.id,versionId));
   const legacy=versionId===room.version.id&&await bucket.get(room.ownerPrefix+'ai/index/final-'+room.id+'.json');
   const entries=[...(versionIndex?await versionIndex.json():[]),...(legacy?await legacy.json():[])];
-  for(const entry of entries){
-    const raw=await bucket.get(room.ownerPrefix+'ai/runs/'+entry.id+'.json');
-    const run=raw&&await raw.json();
-    if(run?.finalRoomId!==room.id||(run.submissionVersionId||room.version.id)!==versionId||run.status!=='succeeded')continue;
+  return entries;
+}
+
+export async function publishedReviewRun(bucket,room,versionId,entry){
+  const raw=await bucket.get((entry.readerPrefix||room.ownerPrefix)+'ai/runs/'+entry.id+'.json');
+  const run=raw&&await raw.json();
+  return run?.finalRoomId===room.id&&(run.submissionVersionId||room.version.id)===versionId&&run.status==='succeeded'?run:null;
+}
+
+export async function finalAiResult(bucket,room,versionId=room.version.id){
+  for(const entry of await publishedReviewRuns(bucket,room,versionId)){
+    const run=await publishedReviewRun(bucket,room,versionId,entry);
+    if(!run)continue;
     return {id:run.id,submissionVersionId:versionId,provider:run.provider,model:run.model,createdAt:run.createdAt,
       summary:run.output.summary,strengths:run.output.strengths,missingMaterials:run.output.missingMaterials,
       teacherQuestions:run.output.teacherQuestions,coverage:run.coverage||[],comments:run.output.comments.map(c=>{

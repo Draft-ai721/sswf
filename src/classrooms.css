@@ -1,0 +1,25 @@
+.classroom .work-heading { align-items: baseline; }
+.classroom h2 { margin: 0 0 .75rem; }
+.classroom h3 { margin: 0 0 .35rem; }
+.classroom p { margin: .5rem 0; }
+.classroom-panel { margin: 1.4rem 0; padding: clamp(1rem,3vw,1.75rem); background: #fffef9; border: 1px solid #dce2d4; border-radius: 8px; }
+.classroom-panel input:not([type=checkbox]), .classroom-panel select, .classroom-panel textarea {
+  display: block; width: 100%; min-height: 2.6rem; padding: .45rem .65rem; background: #fff; color: #293427;
+  border: 1px solid #aab3a1; border-radius: 5px; font: inherit;
+}
+.classroom-actions, .classroom-inline { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
+.classroom-inline { padding: .65rem 0; }
+.classroom-inline label { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.classroom-roster { margin: 1rem 0; border-top: 1px solid #dce2d4; }
+.classroom-row, .classroom-todo { padding: .8rem 0; display: grid; gap: .7rem; border-bottom: 1px solid #dce2d4; align-items: center; overflow-wrap: anywhere; }
+.classroom-row { grid-template-columns: minmax(0,.7fr) minmax(0,1.15fr) minmax(0,1fr); }
+.classroom-todo { grid-template-columns: minmax(0,1fr) auto; color: inherit; }
+.classroom-todo:hover { color: #315335; }
+.classroom-todo span, .classroom-row span { color: #53624c; }
+.classroom-brief { white-space: pre-wrap; overflow-wrap: anywhere; }
+.classroom .work-tabs { flex-wrap: wrap; }
+@media(max-width:640px) {
+  .classroom-row { grid-template-columns: 1fr; gap: .3rem; }
+  .classroom-todo { grid-template-columns: 1fr; gap: .2rem; }
+  .work-nav nav { gap: .5rem; }
+}

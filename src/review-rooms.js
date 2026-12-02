@@ -13,8 +13,12 @@ import {aiSelectionFields,chosenReviewSources} from './review-ai-selection.js';
 import {reviewCriteria} from '../shared/review-rubric.js';
 import {esc,category} from './materials.js';
 const date=s=>new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+import {reviewEndpoint} from './classroom-links.js';
+import {finalDrawingComparisonFields,mountFinalDrawingComparison} from './final-drawing.js';
+import {mountFinalImport} from './final-import.js';
+import {canMarkDrawing,drawingPin,drawingRegionToggle,mountDrawingMarks} from './review-image-annotations.js';
 const roles={owner:'项目所有者',reviewer:'受邀评审者',viewer:'只读访客'};
-export function createReviewRooms({api,project,projects,save,etag,replaceState,modal,toast,render,closeModal,account=()=>''}){
+export function createReviewRooms({api,project,projects,save,etag,replaceState,modal,toast,render,closeModal,account=()=>'',captureForSubmission}){
  let closePdf=null,pdfPage=1,finalTab='teacher', aiPending=new Set(), navigation=0;
  const replyViews=new Map(),aiViews=new Map();
  const viewKey=(room,version,file)=>[room,version,file].join('/');
@@ -41,7 +45,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    ...(activeRevision?{version:activeRevision,revisionSelected:true}:{})
  };
  const forMaterial=()=>{const r=viewing();return r&&{...r,comments:r.comments.filter(c=>!c.versionId?r.version.id===record.room.version.id:c.versionId===r.version.id)}};
- const roomUrl=id=>'/api/review-rooms/'+(id||record.room.id);
+ const roomUrl=id=>reviewEndpoint(id||record.room.id);
  const finalView=(id,version)=>api(roomUrl(id)+'?version='+encodeURIComponent(version));
  const aiKey=r=>r.id+'-'+r.version.id;
  function clearDrawing(){optionId='';mode='plan';anchor=null;camera={yaw:Math.PI/4,pitch:Math.PI/6}}
@@ -185,8 +189,8 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
  function dispose(){closePdf?.();closePdf=null;mountId++;viewer?.dispose();viewer=null;referenceViewer?.dispose();referenceViewer=null}
  const login=()=>`<a class="btn primary" href="/login?return_to=${encodeURIComponent('/'+location.hash)}" target="_top">登录后继续</a>`;
  async function refresh(id){const stamp=navigation;loading=true;error='';try{const next=location.hash.startsWith('#/final/')?await finalView(id,location.hash.split('/')[3]||'latest'):await api(roomUrl(id));if(stamp!==navigation)return;record=next;recordId=id;
- const commentId=location.hash.split('/')[4],linked=commentId&&next.room.comments.find(row=>row.id===commentId);
- if(linked&&next.room.kind==='final'){selected=linked.source;pdfPage=linked.imagePoint?.page||1}
+ const parts=location.hash.split('/'),commentId=parts[5]?parts[6]:parts[4],linked=commentId&&next.room.comments.find(row=>row.id===commentId);
+ if(linked&&next.room.kind==='final'){selected=linked.drawingPoint?.view||linked.source;pdfPage=linked.imagePoint?.page||1}
  if(next.room.kind==='final'&&location.hash==='#/room/'+id)location.replace('#/final/'+id)}catch(e){if(stamp===navigation){error=e.message;record=null}}finally{if(stamp===navigation){loading=false;render()}}}
  async function refreshList(append=false){
    if(listLoading)return;
@@ -230,7 +234,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
      invites:r.role==='owner'?invites(r):''});
  }
  function sourceLabel(r,id){return id.startsWith('option-')?'备选方案 · '+(r.version.snapshot.workflow?.options.find(o=>o.id===id.slice(7))?.title||'版本方案'):id.startsWith('workflow-')?'设计阶段 · '+(DESIGN_STAGES[Number(id.slice(9))-1]?.name||'未知'):id==='project'?'项目整体':id.startsWith('report-')?'汇报第 '+id.slice(7)+' 段':r.version.snapshot.files.find(f=>f.id===id)?.name||'版本材料'}
- function material(r,f){if(!f)return '<p>请选择版本材料。</p>';const base=revisionBase(r);return `<h3>${esc(f.name)}</h3><p class="muted">${esc(category(f))} · ${esc(f.versionLabel||'初始上传')}<br>${esc(f.purpose||'')}</p>${f.type==='skp'?f.conversion?.status==='ready'?'<div class="model-area room-model" id="room-model" data-file="'+esc(f.id)+'"><div class="model-loading">正在加载共享模型…</div></div><div class="row"><button class="btn secondary small" data-action="room-camera">轴测复位</button>'+(r.role==='reviewer'?'<button class="btn secondary small" data-action="room-pin">在模型表面定位提问</button>':'')+'</div>':'<div class="empty">此快照未保存可用的模型转换结果。</div>':f.type==='pdf'?pdfSheet(r,f,pdfPage,base):`<div class="room-image-stage"><img class="shared-image" id="room-image" data-file="${f.id}" alt="${esc(f.name)}${r.role==='reviewer'?'，点击图纸添加定位问题':''}" src="${base}/files/${f.id}">${r.comments.filter(c=>c.source===f.id&&c.imagePoint).map((c,i)=>`<button class="room-image-pin ${c.status==='已完成'?'resolved':''}" style="left:${c.imagePoint.x*100}%;top:${c.imagePoint.y*100}%" data-action="room-locate" data-id="${c.id}" aria-label="${esc(c.text)}">${i+1}</button>`).join('')}</div>${r.role==='reviewer'?'<p class="muted">点击图纸上的具体位置提出问题，批注绑定此提交版本。</p>':''}`}<div class="row"><a class="btn text" href="${base}/files/${f.id}" download>下载此版本原文件</a>${r.role==='reviewer'?`<button class="btn text" data-action="room-comment" data-id="${f.id}">围绕此材料提问</button>`:''}</div>`}
+ function material(r,f){if(!f)return '<p>请选择版本材料。</p>';const base=revisionBase(r);return `<h3>${esc(f.name)}</h3><p class="muted">${esc(category(f))} · ${esc(f.versionLabel||'初始上传')}<br>${esc(f.purpose||'')}</p>${f.type==='skp'?f.conversion?.status==='ready'?'<div class="model-area room-model" id="room-model" data-file="'+esc(f.id)+'"><div class="model-loading">正在加载共享模型…</div></div><div class="row"><button class="btn secondary small" data-action="room-camera">轴测复位</button>'+(canMarkDrawing(r)?'<button class="btn secondary small" data-action="room-pin">在模型表面定位提问</button>':'')+'</div>':'<div class="empty">此快照未保存可用的模型转换结果。</div>':f.type==='pdf'?pdfSheet(r,f,pdfPage,base):`<div data-drawing-markup>${drawingRegionToggle(r)}<div class="room-image-stage"><img class="shared-image" id="room-image" data-file="${f.id}" alt="${esc(f.name)}${r.role==='reviewer'?'，点击图纸添加定位问题':''}" src="${base}/files/${f.id}">${r.comments.filter(c=>c.source===f.id&&c.imagePoint).map(drawingPin).join('')}</div>${r.role==='reviewer'?'<p class="muted">点击图纸上的具体位置提出问题，批注绑定此提交版本。</p>':''}</div>`}<div class="row"><a class="btn text" href="${base}/files/${f.id}" download>下载此版本原文件</a>${r.role==='reviewer'?`<button class="btn text" data-action="room-comment" data-id="${f.id}">围绕此材料提问</button>`:''}</div>`}
  function invites(r){return `<section class="panel invite-panel"><h2>共享与授权</h2><form id="room-invite-form"><div class="form-field"><label>邀请角色</label><select name="role"><option value="reviewer">评审者 · 可提问和复核</option><option value="viewer">只读访客</option></select></div><div class="form-field"><label>参与视角</label><select name="perspective"><option>教师</option>${r.kind==='final'?'':'<option>同伴</option><option>使用者</option>'}</select></div><div class="form-field"><label for="invite-mentor">从导师名单选择</label><select name="mentorId" id="invite-mentor"><option value="">使用邮箱邀请</option></select><a class="btn text" href="/account#mentor-settings" target="_blank" rel="noopener">管理导师名单</a></div><div class="form-field"><label>受邀账号邮箱</label><input type="email" name="email" maxlength="200" placeholder="未选导师时，评审者需填写邮箱"><small>邮箱须与受邀者登录账号一致。只读邀请若不填邮箱，持链接并登录的人都可加入。</small></div><div class="form-field"><label>有效期</label><select name="days"><option value="7">7 天</option><option value="1">1 天</option><option value="30">30 天</option></select></div><button class="btn primary small" type="submit">生成邀请链接</button></form><div class="invite-list">${r.invites.map(i=>`<article><b>${roles[i.role]}</b><p>${esc(i.mentorName||i.email||'持链接可加入')}<br>至 ${date(i.expiresAt)} · 已加入 ${i.acceptedCount||0} 人</p>${i.revoked?'<span class="tag gray">已撤销</span>':`<button class="btn text" data-action="room-revoke" data-id="${i.id}">撤销授权</button>`}</article>`).join('')}</div></section>`}
  async function mutate(action,data){
    const original=record, stamp=navigation;
@@ -244,8 +248,8 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    }
    return result;
  }
- function comment(source,point,imagePoint=null,planAnchor=null){if(record?.room.role!=='reviewer')return;modal('留下一个有依据的问题',esc(sourceLabel(viewing(),source))+(point?' · 已绑定模型位置与视角':imagePoint?' · 已绑定图纸位置':''),`<form id="room-comment-form" data-source="${source}"><div class="form-field"><label>讨论类型</label><select name="kind"><option>问题</option><option>批注</option><option>修改任务</option></select></div>${record.room.kind==='final'?'<div class="form-field"><label>处理方式<select name="expectation"><option value="required">需回应</option><option value="suggestion">建议</option></select></label></div>':''}<div class="form-field"><label>问题或意见</label><textarea name="text" required maxlength="4000"></textarea></div><div class="form-field"><label>建议补充的材料或后续任务</label><textarea name="task" maxlength="1000"></textarea></div><div class="modal-actions"><button class="btn primary" type="submit">发布到评审室</button></div></form>`);document.querySelector('#room-comment-form')._point=point||null;const form=document.querySelector('#room-comment-form');
- form._imagePoint=imagePoint;form._anchor=planAnchor;form._versionId=viewing().version.id}
+ function comment(source,point,imagePoint=null,planAnchor=null,drawingPoint=null){if(!['reviewer','peer'].includes(record?.room.role))return;modal('留下一个有依据的问题',esc(source==='drawing'?(drawingPoint?.view==='axon'?'体块':'平面'):sourceLabel(viewing(),source))+(point?' · 已绑定模型位置与视角':imagePoint?' · 已绑定图纸位置':''),`<form id="room-comment-form" data-source="${source}"><div class="form-field"><label>讨论类型</label><select name="kind"><option>问题</option><option>批注</option><option>修改任务</option></select></div>${record.room.kind==='final'?'<div class="form-field"><label>处理方式<select name="expectation"><option value="required">需回应</option><option value="suggestion">建议</option></select></label></div>':''}<div class="form-field"><label>问题或意见</label><textarea name="text" required maxlength="4000"></textarea></div><div class="form-field"><label>建议补充的材料或后续任务</label><textarea name="task" maxlength="1000"></textarea></div><div class="modal-actions"><button class="btn primary" type="submit">发布到评审室</button></div></form>`);document.querySelector('#room-comment-form')._point=point||null;const form=document.querySelector('#room-comment-form');
+ form._imagePoint=imagePoint;form._drawingPoint=drawingPoint;form._anchor=planAnchor;form._versionId=viewing().version.id}
  async function setRoomTrash(id,trashed){
    const {etag:version}=await finalView(id,'latest');
    await api(roomUrl(id)+'/trash',{method:'POST',headers:{'If-Match':version},body:JSON.stringify({trashed})});
@@ -281,7 +285,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
  }
  if(['room-share-revision-form','room-capture-revision-form'].includes(form.id))return shareRevision(form,d);
  if(form.id==='room-verdict-form'){const rubric=reviewCriteria.map(([id])=>({id,note:d['rubric-'+id]||'',score:d['score-'+id]===''||d['score-'+id]===undefined?null:Number(d['score-'+id])}));
- await mutate('verdict',{decision:d.decision,text:d.text,versionId:form.dataset.version,rubric,requestId:form._requestId||=crypto.randomUUID()});closeModal();render();return}if(form.id==='room-create-form')return createRoom(form);if(form.id==='room-invite-form'){const result=await mutate('invites',d);render();modal('邀请链接已生成','请将链接分享给受邀者。撤销或到期后，已加入的账号也将失去访问权限。',`<div class="form-field"><label>邀请链接</label><input readonly id="room-invite-url" value="${esc(result.inviteUrl)}"></div><div class="modal-actions"><button class="btn primary" data-action="room-copy">复制链接</button></div>`);return}if(form.id==='room-comment-form')await mutate('comments',{...d,...(d.expectation==='suggestion'?{requiresReply:false}:{}),source:form.dataset.source,point:form._point,imagePoint:form._imagePoint,
+ await mutate('verdict',{decision:d.decision,text:d.text,versionId:form.dataset.version,rubric,requestId:form._requestId||=crypto.randomUUID()});closeModal();render();return}if(form.id==='room-create-form')return createRoom(form);if(form.id==='room-invite-form'){const result=await mutate('invites',d);render();modal('邀请链接已生成','请将链接分享给受邀者。撤销或到期后，已加入的账号也将失去访问权限。',`<div class="form-field"><label>邀请链接</label><input readonly id="room-invite-url" value="${esc(result.inviteUrl)}"></div><div class="modal-actions"><button class="btn primary" data-action="room-copy">复制链接</button></div>`);return}if(form.id==='room-comment-form')await mutate('comments',{...d,...(d.expectation==='suggestion'?{requiresReply:false}:{}),source:form.dataset.source,point:form._point,imagePoint:form._imagePoint,drawingPoint:form._drawingPoint,
    requestId:form._requestId||=crypto.randomUUID(),versionId:form._versionId,anchor:form._anchor});else if(form.id==='room-reply-form'){
    const r=record.room;
    const input=form.elements.supplement;
@@ -326,7 +330,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    const key='final-ai-'+pending+'-'+scope,requestId=sessionStorage.getItem(key)||crypto.randomUUID();sessionStorage.setItem(key,requestId);
    try{
      const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':original.etag},body:JSON.stringify({
-       kind:'review',projectId:'final-'+r.id,finalRoomId:r.id,submissionVersionId:r.version.id,requestId,views,pdfSelections
+       kind:'review',projectId:'final-'+r.id,finalRoomId:r.id,submissionVersionId:r.version.id,requestId,views,pdfSelections,classroom:r.classroom
      })});
      if(run.status==='failed'){sessionStorage.removeItem(key);throw Error(run.error||'生成失败，请重试。')}
      if(run.status==='running')toast('任务仍在处理，稍后可刷新查看。');
@@ -367,17 +371,26 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
  else if(a==='room-final-revise'){
    const r=record.room;
    modal('提交修订版','基于 V'+r.version.number+'，选好新一版评阅的完整材料。',finalRevisionFields(r));
-   mountUploadResume(document.querySelector('#room-final-revision-form'),account(),r.id+'/'+r.version.id);
+   const form=document.querySelector('#room-final-revision-form');
+   mountFinalImport(form,projects,captureForSubmission);
+   mountUploadResume(form,account(),r.id+'/'+r.version.id);
  }
  else if(a==='room-compare-drawings'){
    const r=record.room;
+   if(r.version.snapshot.drawing){
+     modal('对照两版方案','请选择要对照的提交版本。',finalDrawingComparisonFields(r.versions,r.version.id),true);
+     await mountFinalDrawingComparison(document.querySelector('[data-course-shape-comparison]'),r,id=>readVersion(id,r));
+     return;
+   }
    modal('对照两版图纸','配对图纸页后，可同步查看两版。',drawingCompareFields(r),true);
    mountDrawingCompare(document.querySelector('#review-drawing-compare'),r,id=>readVersion(id,r),selected,pdfPage);
  }
  else if(a==='room-final-compare'){
    if(comparison){comparison=null;render();return}
    const room=record.room,version=room.version;
-   const previous=(await finalView(room.id,version.parentVersionId)).room;
+   const previousId=room.versions.filter(row=>row.number<version.number).at(-1)?.id;
+   if(!previousId)return;
+   const previous=(await finalView(room.id,previousId)).room;
    if(record?.room.id!==room.id||record.room.version.id!==version.id||!b.isConnected)return;
    const models=previous.version.snapshot.files.filter(f=>f.type==='skp'&&f.conversion?.status==='ready');
    const file=models.find(f=>f.id===b.dataset.id)||models[0];
@@ -463,11 +476,13 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    const pick=()=>{
      pdfPage=c.imagePoint?.page||1;
      selected=c.source==='project'||['report-','workflow-','option-'].some(prefix=>c.source.startsWith(prefix))?'report':c.source;
+     if(c.drawingPoint)selected=c.drawingPoint.view;
      showAnchor(c.anchor);
    };
    if(record.room.kind==='final'){comparison=null;pick();render()}
    else await selectVersion(c.versionId||record.room.version.id,pick);
    if(c.point){const el=document.querySelector('#room-model');if(el)el._restoreCamera=c.point.camera}
+   else if(c.drawingPoint){document.querySelector('[data-frozen-drawing]')?.scrollIntoView({block:'center'});}
    else if(c.imagePoint){document.querySelector('#room-image,[data-pdf-sheet]')?.scrollIntoView({block:'center'})}
    else if(selected==='report'){
      if(c.source.startsWith('option-')||c.source.startsWith('workflow-'))document.getElementById(c.source)?.scrollIntoView({block:'center'});
@@ -487,15 +502,18 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
  });
  const r=forMaterial();
  if(!r)return;
+ const drawing=document.querySelector('[data-frozen-drawing]');
+ if(drawing&&canMarkDrawing(r))drawing.querySelector('svg').onclick=event=>{
+   if(event.target.closest('[data-action]'))return;
+   const svg=event.currentTarget,box=svg.viewBox.baseVal;
+   const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+   const x=(p.x-box.x)/box.width,y=(p.y-box.y)/box.height;
+   if(x>=0&&x<=1&&y>=0&&y<=1)comment('drawing',null,null,null,{view:drawing.dataset.frozenDrawing,x,y});
+ };
  const sheet=document.querySelector('[data-pdf-sheet]');
  if(sheet)closePdf=mountPdfSheet(sheet,r,comment,page=>pdfPage=page,revisionBase(r));
  const image=document.querySelector('#room-image');
- if(image&&r.role==='reviewer')image.addEventListener('click',e=>{
-   const bounds=image.getBoundingClientRect();
-   if(bounds.width&&bounds.height)comment(image.dataset.file,null,{
-     x:Math.max(0,Math.min(1,(e.clientX-bounds.left)/bounds.width)),y:Math.max(0,Math.min(1,(e.clientY-bounds.top)/bounds.height))
-   });
- });
+ if(image&&canMarkDrawing(r))mountDrawingMarks(image,image.closest('[data-drawing-markup]'),mark=>comment(image.dataset.file,null,mark));
  const el=document.querySelector('#room-model'),reference=document.querySelector('#final-reference-model'),compared=comparison;
  if(!el)return;
  const mount=++mountId,active=node=>mount===mountId&&node.isConnected;

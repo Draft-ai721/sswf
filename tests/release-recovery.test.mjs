@@ -60,11 +60,16 @@ test('SQLite online backup and isolated restore preserve projects, both review v
     const path='/api/review-rooms/'+final.room.id;
     const newest=(await good(path+'/versions','POST',{parentVersionId:final.room.version.id,requestId:'new-submission',note:'补充图纸',files:[model,later]},
       {...headers,'If-Match':final.etag})).value;
+    const fixtureClass={id:'recovery-course',owner:'teacher-fixture',teacher:'试点教师',name:'课堂恢复',createdAt:new Date().toISOString(),
+      members:[{id:user.id,name:'试点学生',group:'A'}],tasks:[{id:'task',name:'阅读亭',brief:'核对入口',assignments:{},
+        submissions:{[user.id]:{room:final.room.id,versions:[{id:newest.room.version.id,number:2,at:new Date().toISOString(),late:false}]}}}]};
+    await app.bucket.put('classrooms/recovery-course.json',JSON.stringify(fixtureClass));
     const aiKey=(await readFile(join(live,'ai-encryption.key'),'utf8')).trim();
     const encrypted=await encryptConnection({AI_SECRET_ENCRYPTION_KEY:aiKey},'site-ai/','test-restored-site-key');
     await app.bucket.put('site-ai/ai/connection.json',JSON.stringify({...encrypted,enabled:true,model:'deepseek-chat',userDailyLimit:3,siteDailyLimit:30}));
     assert.ok((await stat(join(live,'studio.sqlite-wal'))).size>0);
     const saved=await createBackup(live,backup,operationsEnv);
+    assert.equal(saved.classrooms,1);assert.equal(saved.courseSubmissions,1);
     assert.equal(saved.accounts,1);assert.equal(saved.projectVersions,1);assert.equal(saved.rooms,2);assert.equal(saved.roomVersions,3);
     for(const issue of ['missingVersions','missingMaterials','invalidRecords','unreadableConnections'])assert.equal(saved[issue],0);
     assert.equal(saved.revision,revision);
@@ -86,6 +91,8 @@ test('SQLite online backup and isolated restore preserve projects, both review v
     const recovered=client(copy);
     assert.equal((await recovered.good('/api/auth/me','GET',undefined,headers)).value.user.id,user.id);
     assert.equal((await recovered.good('/api/ai/status','GET',undefined,headers)).value.configured,true);
+    const restoredCourse=(await recovered.good('/api/classrooms/recovery-course','GET',undefined,headers)).value.course;
+    assert.equal(restoredCourse.tasks[0].submission.versions[0].id,newest.room.version.id);
     assert.equal((await recovered.good('/api/state','GET',undefined,headers)).value.state.projects[0].name,original.projects[0].name);
     assert.equal((await recovered.good('/api/review-rooms/'+oldRoom.room.id,'GET',undefined,headers)).value.room.version.id,legacy.versionId);
     assert.equal((await recovered.good(path+'?version=latest','GET',undefined,headers)).value.room.version.id,newest.room.version.id);

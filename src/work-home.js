@@ -4,8 +4,8 @@ import {workActions} from './work-actions.js';
 
 export function mainNavigation(route, guest) {
   const final = ['finals','final-new','final'].includes(route);
-  const links = [['home','首页'],['projects','概念生成'],['finals','作品评阅']];
-  const current = route === 'home' ? 'home' : final ? 'finals' : 'projects';
+  const links = [['home','首页'],['projects','概念生成'],['finals','作品评阅'],['classrooms','课程']];
+  const current = route === 'home' ? 'home' : final ? 'finals' : ['classrooms','classroom','course'].includes(route) ? 'classrooms' : 'projects';
   return `<header class="work-nav"><a class="work-brand" href="#/home"><img src="/assets/favicon.svg" alt="">共创</a>
     <nav aria-label="主要导航">${links.map(([id,label]) => `<a href="#/${id}" ${current===id?'aria-current="page"':''}>${label}</a>`).join('')}</nav>
     <a class="work-account" href="${guest?'/login':'/account'}">${guest?'登录':'账号'}</a></header>`;
@@ -30,7 +30,7 @@ export function conceptList(projects,tab) {
 }
 export function homePage(projects) {
   const recent=projects.filter(p=>!p.demo&&!p.trashedAt).sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0,4);
-  return `<section class="work-page work-home"><h1>设计工作台</h1><div class="work-portals">
+  return `<section class="work-page work-home"><div class="work-heading"><h1>设计工作台</h1><a href="/entrance/">使用示例</a></div><section class="work-section" hidden><header><h2>课堂待办</h2><a href="#/classrooms">全部课程</a></header><div class="classroom-todos" data-class-todos></div></section><div class="work-portals">
     <article><div class="portal-art"><img src="/assets/architecture-0.svg" alt=""></div><div><h2>概念生成</h2><p>画平面、推敲体块，邀请师生讨论草稿。</p><button class="btn primary" data-action="new-project">开始画草稿 ${icon('arrow')}</button><a href="#/projects">我的草稿</a></div></article>
     <article><div class="portal-art final-art"><img src="/assets/architecture-2.svg" alt=""></div><div><h2>作品评阅</h2><p>直接上传已有作品，获取 AI 点评和教师审查。</p><a class="btn primary" href="#/final-new">上传作品 ${icon('arrow')}</a><a href="#/finals">我的评阅</a></div></article>
     </div>${recent.length?`<section class="work-section"><header><h2>最近的草稿</h2><a href="#/projects">查看全部 →</a></header>${projectRows(recent)}</section>`:''}</section>`;

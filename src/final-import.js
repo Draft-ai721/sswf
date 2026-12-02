@@ -44,7 +44,7 @@ export function mountFinalImport(form,getProjects,capture){
    const p=project();
    renderOptions(versions,saved(p).map(row=>[row.id,'V'+row.number+' · '+row.label]));
    renderOptions(current,validPlans(p?.workflow?.options).map(row=>[row.id,row.title]));
-   field('[data-import-capture]').hidden=!current.options.length||saved(p).length>0;
+   field('[data-import-capture]').hidden=!current.options.length;
    updateOptions();
  }
  function updateProjects(){

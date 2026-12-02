@@ -127,3 +127,8 @@ body { background:#f8f9f6; }
 .review-rubric-summary { margin:8px 0; }
 .review-rubric-summary dt { font-weight:600; }
 .review-rubric-summary dd { margin:4px 0 10px; }
+.drawing-region-active{touch-action:none;cursor:crosshair}
+.room-image-pin.drawing-region,.drawing-region-preview{position:absolute;transform:none;border:2px solid #386a93;border-radius:2px;background:#6ca8d22b;color:#183d60;text-align:left;padding:0 .25rem;display:block}
+.drawing-region-preview{pointer-events:none;border-style:dashed;z-index:2}
+.drawing-region-preview[hidden]{display:none}
+[data-drawing-region][aria-pressed=true]{background:#dfe9d8;color:#233c25}

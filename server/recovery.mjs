@@ -37,7 +37,7 @@ function inspect(db){
   const exists=db.prepare('SELECT 1 FROM objects WHERE key=?');
   const summary={accounts:db.prepare('SELECT count(*) AS total FROM accounts').get().total,
     objects:db.prepare('SELECT count(*) AS total FROM objects').get().total,
-    projects:0,projectVersions:0,rooms:0,roomVersions:0,missingVersions:0,missingMaterials:0,invalidRecords:0};
+    projects:0,projectVersions:0,rooms:0,roomVersions:0,classrooms:0,courseSubmissions:0,missingVersions:0,missingMaterials:0,invalidRecords:0};
   const decode=value=>{
     try{return JSON.parse(Buffer.from(value).toString('utf8'))}catch{summary.invalidRecords++;return null}
   };
@@ -87,6 +87,19 @@ function inspect(db){
       if(comment.point?.imageId&&!exists.get('review-rooms/'+value.id+'/evidence/'+(comment.versionId||first.id)+'/'+comment.point.imageId)){
         summary.missingMaterials++;
       }
+    }
+  }
+  for(const {data} of db.prepare("SELECT data FROM objects WHERE key LIKE 'classrooms/%.json'").iterate()){
+    const course=decode(data);
+    if(!Array.isArray(course?.tasks)){summary.invalidRecords++;continue}
+    summary.classrooms++;
+    for(const task of course.tasks)for(const [owner,submission] of Object.entries(task.submissions||{})){
+      const stored=read.get('review-rooms/'+submission.room+'.json');
+      const room=stored&&decode(stored.data);
+      if(room?.owner!==owner){summary.missingVersions++;continue}
+      const versions=new Set([room.version.id,...(room.sharedVersions||[]).map(row=>row.id)]);
+      summary.courseSubmissions++;
+      for(const version of submission.versions||[])if(!versions.has(version.id))summary.missingVersions++;
     }
   }
   return summary;
@@ -184,6 +197,7 @@ export async function restoreBackup(backupDir,restoreDir,env=process.env){
 }
 
 function category(key){
+  if(key.startsWith('classrooms/')||key.endsWith('/classrooms.json'))return 'classrooms';
   if(key.startsWith('review-rooms/')||key.endsWith('/review-rooms.json')||key.startsWith('review-invites/'))return 'reviews';
   if(key.endsWith('/state.json'))return 'projectStates';
   if(key.includes('/files/')||key.includes('/models/'))return 'materials';

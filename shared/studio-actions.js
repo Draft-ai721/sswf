@@ -1,6 +1,7 @@
 import {emptyWorkflow} from './design-workflow.js';
 import {validateUnderlay} from './plan-underlay.js';
 import {requirementAreas,validateRequirementSpec} from './program-requirements.js';
+import {validateMass} from './mass-geometry.js';
 import {outlineFromStroke} from './plan-geometry.js';
 import {emptyPlan,validatePlan,planMetrics,round} from './space-planning.js';
 import {areaOf,atPosition,boundsOf,footprintOf,isPolygon,outsidePlan,overlapsSpace,spaceWithEdgeLength,validateVertices,validateViewpoints} from './plan-geometry.js';
@@ -69,7 +70,7 @@ function addSpace(workflow, plan, action, old, allocateId) {
     program = {id:allocateId(),name:label,count:1,area:targetArea,users:'',relation:'',origin:'sketch'};
     workflow.program.push(program);
   }
-  return {id:allocateId(),programId:program.id,label:old?.label||'',...space,height};
+  return {id:allocateId(),programId:program.id,label:old?.label||'',...space,height,...(old?.mass?{mass:structuredClone(old.mass)}:{})};
 }
 
 function updateSpace(space, action) {
@@ -82,10 +83,14 @@ function updateSpace(space, action) {
       action.y==null?bounds.y:value(action.y,0,1000)));
     return;
   }
-  for (const key of ['x','y']) if (action[key]!=null) space[key] = round(value(action[key],0,1000));
+  if(space.mass&&(action.x!=null||action.y!=null)){
+    const bounds=boundsOf(space);
+    Object.assign(space,atPosition(space,action.x==null?bounds.x:value(action.x,0,1000),action.y==null?bounds.y:value(action.y,0,1000)));
+  }else for (const key of ['x','y']) if (action[key]!=null) space[key] = round(value(action[key],0,1000));
   for (const key of ['width','depth']) if (action[key]!=null) space[key] = round(value(action[key],.5,1000));
   if (action.area!=null) {
-    space.depth = round(value(action.area,.25,1e6)/space.width);
+    const target=value(action.area,.25,1e6);
+    space.depth=round(space.mass?space.depth*target/areaOf(space):target/space.width);
     if (space.depth<.5) throw Error('目标面积过小，请同时调整宽度。');
   }
   if (action.scale!=null) {
@@ -96,7 +101,7 @@ function updateSpace(space, action) {
 }
 export function assistantFacts(p,selection={}){const w=p.workflow||emptyWorkflow(p),o=studioOption(p,selection.optionId);return {projectName:p.name,optionId:o?.id||'',options:w.options.map(o=>({id:o.id,title:o.title})),selectedIds:selection.spaceIds||[],program:w.program,plan:o?.plan||emptyPlan(),metrics:planMetrics(o?.plan||emptyPlan(),w.program,w.relationships||[])}}
 export function applyStudioActions(project,actions,selection={},{bounded=true,allocateId=newId}={}){if(!Array.isArray(actions)||actions.length>10)throw Error('一次最多执行10项设计操作。');const next=prepareStudio(project,allocateId),w=next.workflow;let o=studioOption(next,selection.optionId);if(selection.optionId&&!w.options.some(o=>o.id===selection.optionId))throw Error('目标方案已经改变，请重新选择。');o.plan??=emptyPlan();const messages=[],created=[],changedIds=[];let optionId=o.id;
-for(const action of actions){if(!action||(!STUDIO_ACTIONS.includes(action.type)&&!['add_polygon','move_vertex','draw_stroke','stroke_to_space','move_stroke','delete_stroke','set_underlay','remove_underlay','set_edge_length','save_viewpoint','remove_viewpoint','upsert_requirement','place_requirement','assign_requirement','record_choice'].includes(action.type)))throw Error('助手请求了不支持的操作。');const t=action.type,plan=o.plan;const resolve=()=>{const id=action.targetId||((selection.spaceIds||[]).length===1?selection.spaceIds[0]:'');const s=plan.spaces.find(s=>s.id===id);if(!s)throw Error('请先选中要修改的空间，或明确它的名称。');return s};
+for(const action of actions){if(!action||(!STUDIO_ACTIONS.includes(action.type)&&!['add_polygon','move_vertex','draw_stroke','stroke_to_space','move_stroke','delete_stroke','set_underlay','remove_underlay','set_edge_length','save_viewpoint','remove_viewpoint','upsert_requirement','place_requirement','assign_requirement','record_choice','shape_mass'].includes(action.type)))throw Error('助手请求了不支持的操作。');const t=action.type,plan=o.plan;const resolve=()=>{const id=action.targetId||((selection.spaceIds||[]).length===1?selection.spaceIds[0]:'');const s=plan.spaces.find(s=>s.id===id);if(!s)throw Error('请先选中要修改的空间，或明确它的名称。');return s};
 if(t==='save_viewpoint'){
   o.viewpoints=validateViewpoints([...(o.viewpoints||[]),action.viewpoint]);
   messages.push('保存了视角');
@@ -174,6 +179,14 @@ else if(t==='set_edge_length'){
   Object.assign(space,spaceWithEdgeLength(space,action.edgeIndex,action.meters));
   changedIds.push(space.id);
   messages.push('调整了空间边长');
+}
+else if(t==='shape_mass'){
+  const space=resolve();
+  if(draftKey(space)!==action.expected)throw Error('体块已被修改，请重新捏形。');
+  const mass=action.mass===null?null:validateMass(action.mass,space);
+  if(mass)space.mass=mass;else delete space.mass;
+  changedIds.push(space.id);
+  messages.push('更新了自由曲面');
 }
 else if(t==='update_space'||t==='move_vertex'){
   const s=resolve();

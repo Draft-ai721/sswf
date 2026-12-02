@@ -1,7 +1,7 @@
 import {coverageText,finalVersionUrl} from './final-review.js';
 import {readRequirementPage} from './studio-pdf.js';
 import {esc} from './materials.js';
-import {planSvg,axonSvg} from '../shared/space-planning.js';
+import {finalDrawing} from './final-drawing.js';
 
 const date=value=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 const text=value=>esc(value||'').replace(/\n/g,'<br>');
@@ -24,7 +24,7 @@ export function finalArchiveHtml(room,figures=[],capturedAt=new Date().toISOStri
   <p class="meta">${esc(v.label)} · 提交于 ${date(v.createdAt)}<br>版本编号 ${esc(v.id)} · 导出于 ${date(capturedAt)}</p>
   ${v.note?`<h2>修订说明</h2><p>${text(v.note)}</p>`:''}${work.description?`<h2>设计说明</h2><p>${text(work.description)}</p>`:''}
   <h2>本版材料</h2>${notes('原件清单',work.files.map(file=>file.name))}
-  ${drawing?`<h3>${esc(drawing.title)}</h3>${planSvg(drawing.plan,drawing.program)}${axonSvg(drawing.plan,drawing.program)}`:''}${rendered}
+  ${drawing?`<h3>${esc(drawing.title)}</h3>${finalDrawing(drawing,'plan',room.comments)}${finalDrawing(drawing,'axon',room.comments)}`:''}${rendered}
   <h2>教师审查</h2>${(room.verdictHistory||room.verdicts).map(row=>`<article><small>${esc(row.author)} · ${date(row.createdAt)}</small><h3>${esc(row.decision)}</h3><p>${text(row.text)}</p></article>`).join('')||'<p>此版暂无教师总评。</p>'}
   <h3>定位意见与回应</h3>${room.comments.map((row,index)=>`<article><small>意见 ${index+1} · ${esc(row.authorName||row.author)} · ${date(row.createdAt)} · ${esc(row.status)}</small>
   <h3>${esc(source(row.source))}${row.imagePoint?.page?' · 第 '+row.imagePoint.page+' 页':''}${row.point?' · 模型表面':''}</h3><p>${text(row.text)}</p>
@@ -41,6 +41,10 @@ function drawPins(canvas,points){
   const ctx=canvas.getContext('2d'),size=Math.max(11,canvas.width*.013);
   for(const row of points.filter(row=>row.imagePoint)){
     const x=row.imagePoint.x*canvas.width,y=row.imagePoint.y*canvas.height;
+    if(row.imagePoint.region){
+      const w=row.imagePoint.region.width*canvas.width,h=row.imagePoint.region.height*canvas.height;
+      ctx.strokeStyle='#315d82';ctx.lineWidth=Math.max(2,size*.26);ctx.strokeRect(x,y,w,h);
+    }
     ctx.beginPath();ctx.arc(x,y,size,0,2*Math.PI);ctx.fillStyle='#a33e2d';ctx.fill();
     ctx.fillStyle='white';ctx.textAlign='center';ctx.textBaseline='middle';ctx.font=`${size}px sans-serif`;ctx.fillText(row.index+1,x,y);
   }

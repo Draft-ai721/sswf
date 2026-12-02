@@ -1,4 +1,8 @@
+import {massRing,sourceFootprint} from './mass-geometry.js';
+
 export const round = value => Math.round(value * 100) / 100;
+export const MASS_GEOMETRY_HEADER = 'X-Mass-Geometry';
+
 export const MAX_VERTICES = 64;
 export const PLAN_VIEW_HEADER = 'X-Plan-Views';
 
@@ -32,6 +36,7 @@ export function endpointAtLength(start, direction, meters) {
 }
 
 export function spaceWithEdgeLength(space, edgeIndex, meters) {
+  if(space.mass)throw Error('曲面底边请在体块模式中推敲。');
   const vertices = footprintOf(space);
   if (!Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex >= vertices.length) {
     throw Error('请选择要调整的边。');
@@ -124,15 +129,13 @@ const cross = ([ax, ay], [bx, by], [cx, cy]) => (bx - ax) * (cy - ay) - (by - ay
 const signedArea = points => edgesOf(points).reduce((area, [[ax, ay], [bx, by]]) => area + ax * by - ay * bx, 0) / 2;
 
 export function footprintOf(space) {
-  if (isPolygon(space)) return space.geometry.vertices;
-  const {x, y, width, depth} = space;
-  return [[x,y], [x+width,y], [x+width,y+depth], [x,y+depth]];
+  return space.mass ? massRing(space).map(([x,y])=>[x,y]) : sourceFootprint(space);
 }
 
 export function boundsOf(space) {
-  if (!isPolygon(space)) return {x:space.x, y:space.y, width:space.width, depth:space.depth};
+  if (!isPolygon(space)&&!space.mass) return {x:space.x, y:space.y, width:space.width, depth:space.depth};
   let x=Infinity, y=Infinity, maxX=-Infinity, maxY=-Infinity;
-  for (const [vx,vy] of space.geometry.vertices) {
+  for (const [vx,vy] of footprintOf(space)) {
     x=Math.min(x,vx); y=Math.min(y,vy);
     maxX=Math.max(maxX,vx); maxY=Math.max(maxY,vy);
   }
@@ -140,7 +143,7 @@ export function boundsOf(space) {
 }
 
 export function areaOf(space) {
-  return isPolygon(space) ? Math.abs(signedArea(footprintOf(space))) : space.width * space.depth;
+  return isPolygon(space)||space.mass ? Math.abs(signedArea(footprintOf(space))) : space.width * space.depth;
 }
 
 export function outsidePlan(space, plan) {
@@ -205,7 +208,7 @@ function vertexLevels(points) {
 export function interiorPointOf(space) {
   const bounds = boundsOf(space);
   let center = [bounds.x+bounds.width/2,bounds.y+bounds.depth/2];
-  if (!isPolygon(space)) return center;
+  if (!isPolygon(space)&&!space.mass) return center;
   const points = footprintOf(space), levels = vertexLevels(points), edges = edgesOf(points);
   let best = -Infinity;
   for (let k = 1; k < levels.length; k++) {
@@ -238,7 +241,7 @@ function interiorOverlap(a, b, aEdges, bEdges) {
 }
 
 export function overlapsSpace(a, b) {
-  const ab = boundsOf(a), bb = boundsOf(b), polygon = isPolygon(a) || isPolygon(b);
+  const ab = boundsOf(a), bb = boundsOf(b), polygon = isPolygon(a) || isPolygon(b) || a.mass || b.mass;
   const tolerance = polygon ? EPSILON : RECT_TOLERANCE;
   const dx = Math.min(ab.x+ab.width, bb.x+bb.width) - Math.max(ab.x, bb.x);
   const dy = Math.min(ab.y+ab.depth, bb.y+bb.depth) - Math.max(ab.y, bb.y);
@@ -255,7 +258,7 @@ function pointEdgeDistance([x,y], [[ax,ay],[bx,by]]) {
 }
 
 export function edgeDistance(a, b) {
-  if (!isPolygon(a) && !isPolygon(b)) {
+  if (!isPolygon(a) && !isPolygon(b) && !a.mass && !b.mass) {
     const dx = Math.max(0,a.x-b.x-b.width,b.x-a.x-a.width);
     const dy = Math.max(0,a.y-b.y-b.depth,b.y-a.y-a.depth);
     return round(Math.hypot(dx,dy));
@@ -273,8 +276,8 @@ export function edgeDistance(a, b) {
 }
 
 export function atPosition(space, x, y) {
-  if (!isPolygon(space)) return {...space, x:round(x), y:round(y)};
   const bounds = boundsOf(space);
-  const vertices = footprintOf(space).map(([vx,vy]) => [round(vx-bounds.x+x),round(vy-bounds.y+y)]);
+  if (!isPolygon(space)) return {...space, x:round(space.x+x-bounds.x), y:round(space.y+y-bounds.y)};
+  const vertices = sourceFootprint(space).map(([vx,vy]) => [round(vx-bounds.x+x),round(vy-bounds.y+y)]);
   return {...space, geometry:{kind:'polygon', vertices}};
 }

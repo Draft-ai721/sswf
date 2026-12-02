@@ -201,10 +201,10 @@ export function mountExtrusion(svg,plan,program,{select,commit,render,camera}){
   });
 }
 
-export function mountMassOrbit(svg,plan,program,camera,selection,render) {
+export function mountMassOrbit(svg,plan,program,camera,selection,render,sculpt=false,shapeOptions=()=>({})) {
   let drag=null;
   function paint(){
-    const template=new DOMParser().parseFromString(axonSvg(plan,program,{interactive:true,selected:selection(),camera}),'image/svg+xml').documentElement;
+    const template=new DOMParser().parseFromString(axonSvg(plan,program,{interactive:true,selected:selection(),camera,sculpt,...shapeOptions()}),'image/svg+xml').documentElement;
     const [x,y,w,h]=template.getAttribute('viewBox').split(' ').map(Number);
     svg.innerHTML=template.innerHTML;
     svg.setAttribute('viewBox',[x+w*(1-1/camera.zoom)/2+camera.panX,y+h*(1-1/camera.zoom)/2+camera.panY,w/camera.zoom,h/camera.zoom].join(' '));

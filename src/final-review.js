@@ -6,10 +6,13 @@ import {finalImportFields,finalMaterialSpecs,finalNextStep} from './final-import
 import {hasReviewDrawing} from './review-drawing-compare.js';
 import {extractReviewPdf,reviewCover} from './studio-pdf.js';
 import {revisionBase} from './concept-room.js';
-import {planSvg,axonSvg} from '../shared/space-planning.js';
+import {finalDrawing} from './final-drawing.js';
+
+import {reviewEndpoint} from './classroom-links.js';
+import {submitClassroomUpload} from './classrooms.js';
 
 const date=value=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
-export const finalVersionUrl=(room,versionId=room.version.id)=>'/api/review-rooms/'+room.id+'/versions/'+versionId;
+export const finalVersionUrl=(room,versionId=room.version.id)=>reviewEndpoint(room.id)+'/versions/'+versionId;
 
 export function coverageText(row){
   return [row.selectedPages?.length?'指定第 '+row.selectedPages.join('、')+' 页':'',row.textPages?.length?'第 '+row.textPages.join('、')+' 页文字':'',row.legacyText?'旧版提取文字':'',
@@ -18,8 +21,8 @@ export function coverageText(row){
     row.metadataOnly?'仅模型元数据':'',row.listOnly?'仅材料名称':''].filter(Boolean).join(' · ');
 }
 
-export function submissionPage(guest,templateId='') {
-  if(guest)return `<section class="work-page submit-page"><h1>提交作品</h1><p>${finalMaterialSpecs}</p><p>${finalNextStep}</p><a class="btn primary" href="/login?return_to=${encodeURIComponent('/#/final-new'+(templateId?'/'+templateId:''))}">登录后上传</a></section>`;
+export function submissionPage(guest,templateId='',classTask='') {
+  if(guest)return `<section class="work-page submit-page"><h1>提交作品</h1><p>${finalMaterialSpecs}</p><p>${finalNextStep}</p><a class="btn primary" href="/login?return_to=${encodeURIComponent('/#/final-new'+(templateId?'/'+templateId+(classTask?'/'+classTask:''):''))}">登录后上传</a></section>`;
   return `<section class="work-page submit-page"><a class="back-link" href="#/finals">← 作品评阅</a><h1>提交作品</h1>
     <p>可以直接上传已有作品，也可以导入保存过的概念方案。</p>
     <form id="final-submit-form" class="submission-form">
@@ -76,6 +79,13 @@ export async function submitWork(form,api) {
     form.resume?.save();
     status('正在保存提交件…');
     const result=await api('/api/review-rooms',{method:'POST',body:JSON.stringify(data)});
+    if(form.classroom){
+      const {course,task}=form.classroom;
+      await submitClassroomUpload(course,task,result.room,api);
+      form.resume?.finish();
+      location.hash='#/classroom/'+course+'/'+task;
+      return;
+    }
     form.resume?.finish();
     location.hash='#/final/'+result.room.id;
   }catch(e){status(e.message);throw e}
@@ -88,16 +98,22 @@ export function finalRevisionFields(room){
       `<label class="final-keep"><input type="checkbox" name="keepFile" value="${esc(file.id)}" checked> ${esc(file.name)}</label>`).join('')}</fieldset>`:''}
     ${work.drawing?'<label class="final-keep"><input type="checkbox" name="keepDrawing" checked> 沿用上一版的平面与体块</label>':''}
     <label>新增或替换材料<input type="file" name="files" multiple accept=".skp,.pdf,.jpg,.jpeg,.png"><small>取消勾选要替换的原件。新一版合计最多 3 份，每份 20 MB。</small></label>
-    <div data-uploaded-materials aria-live="polite"></div><label>修订说明<textarea name="note" required maxlength="3000" rows="4"></textarea></label>
+    <div data-uploaded-materials aria-live="polite"></div>${finalImportFields()}<label>修订说明<textarea name="note" required maxlength="3000" rows="4"></textarea></label>
     <label>本版设计说明（选填）<textarea name="focus" maxlength="3000" rows="3">${esc(work.description)}</textarea></label>
     <button type="submit" class="btn primary">提交此版</button><output aria-live="polite"></output></form>`;
 }
 
 export async function finalRevisionData(form,api){
   const fields=new FormData(form),files=[...form.elements.files.files],kept=fields.getAll('keepFile').map(id=>({id}));
-  const keepDrawing=fields.has('keepDrawing');
+  const source=fields.get('source');
+  const keepDrawing=!source&&fields.has('keepDrawing');
   const status=message=>form.querySelector('output').textContent=message;
   const retained=form.resume?.materials()||[],cache=form.uploadCache||=new Map();
+  if(source){
+    if(retained.length)throw Error('移除已上传的文件后再切换为草稿方案。');
+    const [projectId,drawingVersionId,optionId]=JSON.parse(source);
+    return {parentVersionId:form.dataset.version,projectId,drawingVersionId,optionId,note:fields.get('note'),focus:fields.get('focus'),requestId:form.requestId||=crypto.randomUUID()};
+  }
   if(keepDrawing&&(files.length||retained.length))throw Error('上传替换材料前，请取消沿用平面与体块。');
   if(!keepDrawing&&!kept.length&&!files.length&&!retained.length)throw Error('每版需要一至三份材料。');
   if(new Set([...kept.map(row=>row.id),...retained.map(row=>row.id),...files.map(file=>cache.get(file)?.id||file)]).size>3)
@@ -135,23 +151,24 @@ function teacherInbox(tab,rows,invitations,searchTerm){
    }).join('')}${!waiting&&!rows.length?`<p class="work-empty">${searchTerm?'找不到符合条件的作品。':'接受评阅邀请后，作品会显示在这里。'}</p>`:''}`;
 }
 export function finalDesk(room,{selected,tab,material,aiBusy,pdfPage,comparison,loading}) {
-  const work=room.version.snapshot, owner=room.role==='owner'&&!room.trashedAt, reviewer=room.role==='reviewer';
+  const work=room.version.snapshot, owner=room.role==='owner'&&!room.trashedAt, reviewer=room.role==='reviewer', canComment=reviewer||room.role==='peer';
   const file=work.files.find(f=>f.id===selected)||work.files[0];
   const drawing=work.drawing;
   const retry=file?.type==='skp'&&file.conversion?.status!=='ready'?`<p class="muted">${esc(MODEL_STATUS[file.conversion?.status]||'等待转换')}</p>
     ${owner?`<button class="btn secondary" data-action="room-final-convert" data-id="${esc(file.id)}">转换 / 重试模型</button><output id="final-conversion-status" aria-live="polite"></output>`:''}`:'';
   const base=revisionBase(room),version=room.version;
-  const evidence=drawing ? (selected==='axon'?axonSvg(drawing.plan,drawing.program):planSvg(drawing.plan,drawing.program)) : file?.type==='pdf'?pdfSheet(room,file,pdfPage,base):file?material(room,file):'';
+  const drawingView=selected==='axon'?'axon':'plan';
+  const evidence=drawing ? `<div data-frozen-drawing="${drawingView}">${finalDrawing(drawing,drawingView,room.comments)}</div>` : file?.type==='pdf'?pdfSheet(room,file,pdfPage,base):file?material(room,file):'';
   const tabs=drawing?[['plan','平面'],['axon','体块']]:work.files.map(f=>[f.id,f.name]);
   const active=drawing?(selected==='axon'?'axon':'plan'):file?.id;
-  const comments=room.comments.map(c=>`<article class="evaluation"><small>${esc(c.authorName||c.author)} · ${esc(c.status)}</small>
-    <button class="location" data-action="room-locate" data-id="${esc(c.id)}">${esc(work.files.find(f=>f.id===c.source)?.name||'整件作品')}${c.imagePoint?.page?' · 第 '+c.imagePoint.page+' 页':''} ↗</button><p>${esc(c.text)}</p>${c.task?`<p>${esc(c.task)}</p>`:''}
+  const comments=room.comments.map(c=>`<article class="evaluation"><small>${esc(c.authorName||c.author)} · ${esc(c.author)} · ${esc(c.status)}</small>
+    <button class="location" data-action="room-locate" data-id="${esc(c.id)}">${esc(work.files.find(f=>f.id===c.source)?.name||(c.source==='drawing'?(c.drawingPoint?.view==='axon'?'体块':'平面'):'整件作品'))}${c.imagePoint?.page?' · 第 '+c.imagePoint.page+' 页':''} ↗</button><p>${esc(c.text)}</p>${c.task?`<p>${esc(c.task)}</p>`:''}
     ${c.replies.map(r=>`<blockquote>${esc(r.text)}${r.responseVersionId?`<button class="btn text" data-action="room-final-locate-reply" data-id="${esc(c.id)}" data-reply="${esc(r.id)}">打开关联改稿 ↗</button>`:''}${(r.files||[]).map(f=>`<a href="${base}/files/${f.id}" target="_blank" rel="noopener">补交 · ${esc(f.name)} ↗</a>`).join('')}</blockquote>`).join('')}
     ${owner?`<button class="btn text" data-action="room-reply" data-id="${c.id}">回应与补交</button>`:c.canResolve&&c.status==='待复核'?`<button class="btn text" data-action="room-resolve" data-id="${c.id}" data-status="已完成">复核完成</button>`:''}</article>`).join('');
   const rubric=v=>v.rubric?.criteria?.some(row=>row.note||row.score!==null)?`<dl class="review-rubric-summary">${v.rubric.criteria.filter(row=>row.note||row.score!==null)
     .map(row=>`<dt>${esc(row.label)}${row.score!==null?' · '+row.score+'/5':''}</dt><dd>${esc(row.note)}</dd>`).join('')}</dl>`:'';
   const verdicts=(room.verdicts||[]).map(v=>`<article class="evaluation"><small>${esc(v.author)} · ${esc(v.decision)} · ${date(v.createdAt)}</small><p>${esc(v.text)}</p>${rubric(v)}</article>`).join('');
-  const result=room.aiReview;
+  const result=room.aiReview,canRequestAi=owner||reviewer&&room.classroom;
   const list=(label,rows)=>rows?.length?`<h3>${label}</h3><ul>${rows.map(text=>`<li>${esc(text)}</li>`).join('')}</ul>`:'';
   const ai=result?`<small>${esc(result.provider)} · ${esc(result.model)}</small><p>${esc(result.summary)}</p>
     ${result.coverage?.length?`<details><summary>本次材料读取范围</summary><ul>${result.coverage.map(row=>`<li>${esc(row.name)} · ${esc(coverageText(row))}</li>`).join('')}</ul></details>`:''}
@@ -161,24 +178,24 @@ export function finalDesk(room,{selected,tab,material,aiBusy,pdfPage,comparison,
       ${c.quote?`<blockquote>${esc(c.quote)}</blockquote>`:''}<p><b>依据</b> ${esc(c.evidence)}</p>
       ${c.need?`<p><b>待补充</b> ${esc(c.need)}</p>`:''}<p><b>建议</b> ${esc(c.suggestion)}</p>
       ${c.question?`<p><b>追问</b> ${esc(c.question)}</p>`:''}</article>`).join('')}${list('可供教师选择的追问',result.teacherQuestions)}
-    ${owner?`<button class="btn text" data-action="room-ai-select" ${aiBusy?'disabled':''}>重新选择点评材料</button>`:''}`:
-    `<p class="work-empty">此版暂无 AI 点评。默认使用提交件已提取的前 10 页文字，也可另选图页或已记住的模型视角。</p>${owner?`<button class="btn secondary" data-action="room-final-ai" ${aiBusy?'disabled':''}>${aiBusy?'正在生成…':'生成 AI 点评'}</button> <button class="btn text" data-action="room-ai-select" ${aiBusy?'disabled':''}>选择点评材料</button>`:''}`;
-  const canCompare=version.parentVersionId&&file?.type==='skp'&&file.conversion?.status==='ready';
+    ${canRequestAi?`<button class="btn text" data-action="room-ai-select" ${aiBusy?'disabled':''}>重新选择点评材料</button>`:''}`:
+    `<p class="work-empty">此版暂无 AI 点评。默认使用提交件已提取的前 10 页文字，也可另选图页或已记住的模型视角。</p>${canRequestAi?`<button class="btn secondary" data-action="room-final-ai" ${aiBusy?'disabled':''}>${aiBusy?'正在生成…':'生成 AI 点评'}</button> <button class="btn text" data-action="room-ai-select" ${aiBusy?'disabled':''}>选择点评材料</button>`:''}`;
+  const canCompare=room.versions.some(row=>row.number<version.number)&&file?.type==='skp'&&file.conversion?.status==='ready';
   const compare=canCompare&&comparison?`<div class="final-model-comparison"><div><p>V${comparison.number} · 旧版参考</p><div id="final-reference-model" class="model-area room-model"><p class="model-loading">正在加载旧版模型…</p></div></div><div><p>V${version.number} · 当前评阅</p>${evidence}</div></div>`:evidence;
   const history=`<ol class="final-history">${room.versions.map(v=>`<li><button class="btn text" data-action="room-final-version" data-id="${esc(v.id)}">V${v.number} · ${esc(v.label)}</button><small>${date(v.createdAt)}</small></li>`).join('')}</ol>`;
   const reviewHistory=room.verdictHistory?.length?`<details><summary>本版教师评阅记录</summary>${room.verdictHistory.map(v=>
     `<article class="evaluation"><small>${esc(v.author)} · ${esc(v.decision)} · ${date(v.createdAt)}</small><p>${esc(v.text)}</p>${rubric(v)}</article>`).join('')}</details>`:'';
-  return `<section class="final-desk"><a class="back-link" href="#/finals">← 作品评阅</a><div class="work-heading"><h1>${esc(room.title)}</h1>${owner?'<button class="btn secondary" data-action="room-final-invite">邀请老师</button>':''}</div>
+  return `<section class="final-desk"><a class="back-link" href="${room.classroom?'#/classroom/'+esc(room.classroom.id)+'/'+esc(room.classroom.taskId):'#/finals'}">← ${room.classroom?'课程任务':'作品评阅'}</a><div class="work-heading"><h1>${esc(room.title)}</h1>${owner?'<button class="btn secondary" data-action="room-final-invite">邀请老师</button>':''}</div>
     ${room.trashedAt?'<p>作品在回收站。<a href="#/finals/trash">前往回收站恢复</a></p>':''}
     <div class="final-version-strip row"><label>作品版本 <select id="room-final-version" ${loading?'disabled':''}>${room.versions.map(v=>`<option value="${esc(v.id)}" ${v.id===version.id?'selected':''}>V${v.number} · ${esc(v.label)}</option>`).join('')}</select></label>
     ${owner&&version.id===room.latestVersionId?'<button class="btn primary" data-action="room-final-revise">提交修订版</button>':''}
-    ${room.versions.length>1&&hasReviewDrawing(work.files)?'<button class="btn secondary" data-action="room-compare-drawings">对照图纸</button>':''}<button class="btn secondary" data-action="room-export">导出此版</button>${loading?'<span role="status">正在读取版本…</span>':''}</div>
+    ${room.versions.length>1&&(drawing||hasReviewDrawing(work.files))?'<button class="btn secondary" data-action="room-compare-drawings">对照图纸</button>':''}<button class="btn secondary" data-action="room-export">导出此版</button>${loading?'<span role="status">正在读取版本…</span>':''}</div>
     ${room.course?.id?`<p class="final-focus">${esc(room.course.name)}${room.course.deadline?' · 截止 '+esc(room.course.deadline):''}</p>`:''}
     ${work.description?`<p class="final-focus">${esc(work.description)}</p>`:''}
     <div class="desk-columns"><section class="desk-sheet"><nav class="sheet-tabs" aria-label="作品材料">${tabs.map(([id,name])=>`<button aria-pressed="${id===active}" data-action="room-material" data-id="${esc(id)}">${esc(name)}</button>`).join('')}</nav>
     ${canCompare?`<button class="btn text" data-action="room-final-compare" data-id="${esc(file.id)}">${comparison?'关闭上一版对照':'对照上一版模型'}</button>`:''}${compare}${retry}${owner&&file?.type==='skp'&&file.conversion?.status==='ready'?`<button class="btn text" data-action="room-remember-view" data-id="${esc(file.id)}">记住此版视角</button>`:''}</section>
     <aside class="desk-feedback"><nav class="work-tabs" aria-label="评阅内容">${[['teacher','教师审查'],['ai','AI 点评'],['history','提交记录']].map(([id,name])=>`<button aria-pressed="${tab===id}" data-action="room-final-tab" data-id="${id}">${name}</button>`).join('')}</nav>
     ${tab==='history'?history+`<h3>V${version.number} 修订说明</h3><p>${esc(version.note||'首次提交')}</p>`+reviewHistory:tab==='ai'?ai:
-      `${reviewer?'<button class="btn primary" data-action="room-final-verdict">发布本版总评</button> <button class="btn text" data-action="room-comment" data-id="project">添加意见</button>':''}${verdicts||`<p class="work-empty">${version.number===1?'待评阅':'待复核'}</p>`}${comments}`}
+      `${reviewer?'<button class="btn primary" data-action="room-final-verdict">发布本版总评</button>':''}${canComment?'<button class="btn text" data-action="room-comment" data-id="project">添加意见</button>':''}${verdicts||`<p class="work-empty">${version.number===1?'待评阅':'待复核'}</p>`}${comments}`}
     <button class="btn text" data-action="room-refresh">刷新评阅记录</button></aside></div></section>`;
 }

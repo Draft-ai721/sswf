@@ -1,4 +1,5 @@
 import {esc} from './materials.js';
+import {reviewEndpoint} from './classroom-links.js';
 import {extractChosenReviewPages} from './studio-pdf.js';
 
 export function aiSelectionFields(room,views){
@@ -31,7 +32,7 @@ export async function chosenReviewSources(form,room){
  let remaining=12000;
  const output=[];
  for(const {fileId,numbers} of selection){
-   const base='/api/review-rooms/'+room.id+'/versions/'+room.version.id+'/files/';
+   const base=reviewEndpoint(room.id)+'/versions/'+room.version.id+'/files/';
    const pages=await extractChosenReviewPages(base+fileId,numbers,remaining);
    remaining-=pages.reduce((total,row)=>total+row.text.length,0);
    output.push({fileId,pages});

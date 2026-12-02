@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="面向建筑设计课堂的工作台。画草稿、推敲体块，或直接提交已有作品，开展定位评阅与改稿复核。">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <link rel="icon" href="./assets/atelier-icon.png" type="image/png">
+  <link rel="stylesheet" href="./assets/atelier.css">
+  <title>共创工作台 · 建筑设计课堂</title>
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+  <header><div class="frame top">
+    <a class="brand" href="/entrance/"><img src="./assets/atelier-icon.png" alt="">共创工作台</a>
+    <nav aria-label="示例"><a href="#concept">概念生成</a><a href="#critique">作品评阅</a></nav>
+    <a href="/login?return_to=%2F%23%2Fhome">登录</a>
+  </div></header>
+  <main id="main">
+    <section class="hero" aria-labelledby="title" data-enter>
+      <img class="hero-model" src="./assets/atelier-model.jpg" fetchpriority="high" width="1672" height="941" alt="中庭工作室概念模型示意">
+      <div class="frame hero-content">
+        <p class="intro">建筑设计课堂</p>
+        <h1 id="title">画出方案，<br>把意见落在作品上</h1>
+        <p>从平面草稿开始推敲，也可以直接提交已有的 SketchUp 模型和 PDF。老师可以指着一页图纸或一个模型视角点评。</p>
+        <div class="actions"><a class="action primary" href="/#/projects">从草稿设计</a><a class="action" href="/#/final-new">提交已有作品</a></div>
+        <a class="teacher" href="/#/classrooms">教师查看课程待办</a>
+      </div>
+    </section>
+    <section class="sample" id="concept" aria-labelledby="concept-title">
+      <div class="frame">
+        <h2 id="concept-title">推敲一间中庭工作室</h2>
+        <div class="sample-grid">
+          <div class="sample-steps"><p>教学示例</p>
+            <ol>
+              <li><strong>画出功能</strong><span>在平面安排工作区、展廊和交流中庭。</span></li>
+              <li><strong>拉出体块</strong><span>调节高度，旋转视角检查空间关系。</span></li>
+              <li><strong>比较取舍</strong><span>复制方案，比较两个入口与中庭的联系。</span></li>
+            </ol>
+            <a class="action light" href="/#/projects">打开概念工作台</a>
+          </div>
+          <div class="app-frame"><img src="./assets/studio-option-comparison.png" width="1440" height="1000" loading="lazy" alt="工作台中并排对照两个方案的平面与体块"></div>
+        </div>
+      </div>
+    </section>
+    <section class="sample review" id="critique" aria-labelledby="review-title">
+      <div class="frame">
+        <h2 id="review-title">把已有阅读亭方案交给老师</h2>
+        <div class="sample-grid">
+          <div class="sample-steps"><p>教学示例</p>
+            <ol>
+              <li><strong>直接上传</strong><span>将现成的 SKP 和 PDF 交为 V1。</span></li>
+              <li><strong>看到具体意见</strong><span>老师标出图纸入口，要求补充通行说明。</span></li>
+              <li><strong>回应并复核</strong><span>学生附上 V2，老师把原意见与改稿对照。</span></li>
+            </ol>
+            <a class="action light" href="/#/final-new">打开作品提交</a>
+          </div>
+          <div class="app-frame"><img src="./assets/final-version-comparison.png" width="1440" height="1000" loading="lazy" alt="评阅工作台并排显示两版模型以及对应评语"></div>
+        </div>
+      </div>
+    </section>
+    <section class="sample questions" aria-labelledby="help">
+      <div class="frame">
+        <h2 id="help">提交与评阅常见问题</h2>
+        <details><summary>可以上传哪些材料？</summary><p>支持 SKP、PDF、JPG 和 PNG。每次提交最多三份，每份不超过 20 MB。</p></details>
+        <details><summary>谁能阅读我的作品？</summary><p>你可以邀请评阅者。提交到课程后，课程教师可以查看提交版，组员只能查看分配给自己的版次。</p></details>
+        <details><summary>AI 点评会参考什么？</summary><p>发起时可以选择 PDF 图页或已保存的模型视角。结果会列出读取范围。教师在评阅页单独发布意见。</p></details>
+      </div>
+    </section>
+  </main>
+  <footer><div class="frame top"><span>共创工作台</span><nav aria-label="账号与课程"><a href="/#/classrooms">我的课程</a><a href="/#/finals/received">受邀评阅</a><a href="/register">注册</a></nav></div></footer>
+</body>
+</html>

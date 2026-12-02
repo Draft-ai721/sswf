@@ -1,7 +1,7 @@
 import {PLAN_LINEAGE_HEADER} from '../shared/space-planning.js';
 import {REQUIREMENT_HEADER} from '../shared/program-requirements.js';
 import {validateWorkflow} from './workflow-validation.js';
-import {isPolygon, PLAN_GEOMETRY_HEADER, PLAN_GEOMETRY_VERSION, PLAN_VIEW_HEADER} from '../shared/plan-geometry.js';
+import {isPolygon, MASS_GEOMETRY_HEADER, PLAN_GEOMETRY_HEADER, PLAN_GEOMETRY_VERSION, PLAN_VIEW_HEADER} from '../shared/plan-geometry.js';
 import {reviewRoomsApi} from './review-rooms.js';
 import {aiApi} from './ai.js';
 import {aiStatus} from './ai-connection.js';
@@ -9,6 +9,8 @@ import {uploadMaterial} from './upload.js';
 import {modelsApi,modelSnapshot} from './models.js';
 import {mentorsApi} from './mentors.js';
 import {courseTemplatesApi} from './course-templates.js';
+import {classroomsApi} from './classrooms.js';
+const hasMass=state=>state?.projects.some(project=>project.workflow?.options?.some(option=>option.plan?.spaces?.some(space=>space.mass)));
 const MAX_FILE=20*1024*1024;const MAX_STATE=4*1024*1024;
 const json=(obj,status=200,headers={})=>new Response(JSON.stringify(obj),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const fail=(error,status=400)=>json({error},status);
@@ -45,6 +47,7 @@ export async function api(request,env){const url=new URL(request.url);if(url.pat
  const courseResponse=await courseTemplatesApi(request,bucket,prefix,user,readJson);if(courseResponse)return courseResponse;
  const mentorResponse=await mentorsApi(request,bucket,prefix,user,readJson);if(mentorResponse)return mentorResponse;
  const roomResponse=await reviewRoomsApi(request,env,prefix,{readJson});if(roomResponse)return roomResponse;
+ const classroomResponse=await classroomsApi(request,bucket,user,readJson);if(classroomResponse)return classroomResponse;
  const aiResponse=await aiApi(request,env,prefix,{readJson,limitedBody});if(aiResponse)return aiResponse;
  const modelResponse=await modelsApi(request,bucket,prefix,limitedBody,readJson);if(modelResponse)return modelResponse;
  if(url.pathname==='/api/state'&&request.method==='GET'){return json({...await current(bucket,key),draftAccount:user,...(workspaceReadOnly(env)?{workWrites:false}:{})})}
@@ -60,7 +63,7 @@ export async function api(request,env){const url=new URL(request.url);if(url.pat
    const saved=await put(bucket,key,old.state,old);
    return saved?json({state:old.state,etag:saved.etag}):stateConflict();
  }
- if(url.pathname==='/api/state'&&request.method==='PUT'){const s=await readJson(request);if(!validateState(s))return fail('项目数据格式不正确。');const old=await current(bucket,key);if(!precondition(request,old))return stateConflict();if(request.headers.get('X-Plan-Underlay')!=='1'&&(hasUnderlay(old.state)||hasUnderlay(s)))return geometryConflict();if(request.headers.get(PLAN_VIEW_HEADER)!=='1'&&(hasViewpoints(old.state)||hasViewpoints(s)))return geometryConflict();if(request.headers.get(REQUIREMENT_HEADER)!=='1'&&(hasRequirements(old.state)||hasRequirements(s)))return geometryConflict();if(request.headers.get(PLAN_LINEAGE_HEADER)!=='1'&&(hasLineage(old.state)||hasLineage(s)))return geometryConflict();const version=request.headers.get(PLAN_GEOMETRY_HEADER),sketchReady=version===PLAN_GEOMETRY_VERSION,geometryReady=sketchReady||version==='2';if((!sketchReady&&hasSketches(old.state))||(!geometryReady&&containsPolygons(old.state)))return geometryConflict();for(const [i,p] of s.projects.entries()){const previous=old.state?.projects.find(x=>x.id===p.id);if(previous?.trashedAt){s.projects[i]=previous;continue}try{const workflow=validateWorkflow(p.workflow,previous?.workflow,p);if(workflow){
+ if(url.pathname==='/api/state'&&request.method==='PUT'){const s=await readJson(request);if(!validateState(s))return fail('项目数据格式不正确。');const old=await current(bucket,key);if(!precondition(request,old))return stateConflict();if(request.headers.get('X-Plan-Underlay')!=='1'&&(hasUnderlay(old.state)||hasUnderlay(s)))return geometryConflict();if(request.headers.get(PLAN_VIEW_HEADER)!=='1'&&(hasViewpoints(old.state)||hasViewpoints(s)))return geometryConflict();if(request.headers.get(REQUIREMENT_HEADER)!=='1'&&(hasRequirements(old.state)||hasRequirements(s)))return geometryConflict();if(request.headers.get(PLAN_LINEAGE_HEADER)!=='1'&&(hasLineage(old.state)||hasLineage(s)))return geometryConflict();if(request.headers.get(MASS_GEOMETRY_HEADER)!=='1'&&(hasMass(old.state)||hasMass(s)))return geometryConflict();const version=request.headers.get(PLAN_GEOMETRY_HEADER),sketchReady=version===PLAN_GEOMETRY_VERSION,geometryReady=sketchReady||version==='2';if((!sketchReady&&hasSketches(old.state))||(!geometryReady&&containsPolygons(old.state)))return geometryConflict();for(const [i,p] of s.projects.entries()){const previous=old.state?.projects.find(x=>x.id===p.id);if(previous?.trashedAt){s.projects[i]=previous;continue}try{const workflow=validateWorkflow(p.workflow,previous?.workflow,p);if(workflow){
  const sources=new Set(workflow.program.map(row=>row.spec?.source?.fileId).filter(Boolean));
  for(const id of sources){
    const object=await bucket.head(prefix+'files/'+id);

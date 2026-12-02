@@ -1,9 +1,10 @@
 import {RoomError,valid,versionSummaries,sharedRevision,addRevision,conceptAnchor,conceptTasks,taskSummary,markTasksRead} from './concept-revisions.js';
 import {modelSnapshot} from './models.js';
 import {findMentor} from './mentors.js';
+import {classroomGrant} from './classrooms.js';
 import {courseTemplate} from './course-templates.js';
 import {makeReviewRubric} from '../shared/review-rubric.js';
-import {createFinalSubmission,addFinalVersion,finalAiResult,finalLatest,finalVersion,finalEntryVersion,finalVerdicts,finalVerdictHistory,reviewImageBytes} from './final-submissions.js';
+import {createFinalSubmission,addFinalVersion,finalAiResult,finalLatest,finalVersion,finalEntryVersion,finalVerdicts,finalVerdictHistory,reviewImageBytes,publishedReviewRuns,publishedReviewRun} from './final-submissions.js';
 const json=(x,status=200)=>new Response(JSON.stringify(x),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 const required=(s,max)=>{if(typeof s!=='string'||!s.trim()||s.length>max)throw new RoomError('请填写有效内容，且不要超过长度限制。');return s.trim()};
 async function read(b,k){const r=await b.get(k);return r?{value:await r.json(),etag:r.etag}:null}
@@ -16,7 +17,7 @@ function present(room,role,user){return {...room,operations:undefined,modelResul
  comments:room.comments.map(({authorId,...comment})=>({...comment,canResolve:role==='reviewer'&&(!authorId||authorId===user)})),
  ...(room.kind!=='final'?{versions:versionSummaries(room),tasks:conceptTasks(room,role,user)}:{}),
  owner:undefined,ownerPrefix:undefined,members:undefined,invites:role==='owner'?room.invites.map(({tokenHash,targetUser,...i})=>({...i,acceptedCount:room.members.filter(m=>m.inviteId===i.id).length})):undefined,role}}
-async function viewFor(b,prefix,room,role,user,versionId){
+async function viewFor(b,prefix,room,role,user,versionId,grant){
  const view=present(room,role,user);
  if(room.kind!=='final')view.taskSummary=await taskSummary(b,prefix,room,role,user);
  else{
@@ -26,6 +27,14 @@ async function viewFor(b,prefix,room,role,user,versionId){
      verdictHistory:finalVerdictHistory(room,version.id).map(({authorId,...row})=>row),
      versions:versionSummaries(room),revisionSelected:version.id!==room.version.id,
      comments:view.comments.filter(c=>finalEntryVersion(room,c)===version.id)});
+   if(grant){
+     view.course=grant.course;
+     view.classroom={id:grant.courseId,taskId:grant.taskId};
+     view.sharedVersions=undefined;
+     view.latestVersionId=grant.latest;
+     view.versions=view.versions.filter(row=>grant.versions.includes(row.id));
+     view.comments=view.comments.map(comment=>({...comment,canResolve:role==='reviewer',replies:role==='peer'?[]:comment.replies.map(reply=>grant.versions.includes(reply.responseVersionId)||!reply.responseVersionId?reply:{...reply,responseVersionId:undefined,responseMaterial:undefined})}));
+   }
  }
  return view;
 }
@@ -42,9 +51,12 @@ async function finalEvidence(b,room,version,kind,id,viewId){
    if(object)return evidenceImage(object.body,object.httpMetadata.contentType);
  }
  if(kind==='ai-views'){
-   const run=(await read(b,room.ownerPrefix+'ai/runs/'+id+'.json'))?.value;
-   const view=run?.finalRoomId===room.id&&run.submissionVersionId===version.id&&run.status==='succeeded'&&run.views?.find(row=>row.id===viewId);
-   if(view){const image=reviewImageBytes(view.dataUrl);return evidenceImage(image.bytes,image.type)}
+   for(const entry of await publishedReviewRuns(b,room,version.id)){
+     if(entry.id!==id)continue;
+     const run=await publishedReviewRun(b,room,version.id,entry);
+     const view=run?.views?.find(row=>row.id===viewId);
+     if(view){const image=reviewImageBytes(view.dataUrl);return evidenceImage(image.bytes,image.type)}
+   }
  }
  throw new RoomError('证据不属于此评审版本。',404);
 }
@@ -52,8 +64,12 @@ async function roomFile(b,room,f,kind){if(!f)throw new RoomError('材料不属�
  const original=await b.head(room.ownerPrefix+'files/'+f.id);
  if(original?.customMetadata?.project!==room.projectId)throw new RoomError('材料不属于共享项目。',404);
 }const key=room.ownerPrefix+(isModel?'models/'+f.id+'/results/'+conversion.resultId+'.glb':'files/'+f.id);const obj=await b.get(key);if(!obj)throw new RoomError('材料不可用。',404);return new Response(obj.body,{headers:{'Content-Type':isModel?'model/gltf-binary':obj.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'private, no-store','Content-Disposition':(f.type==='skp'&&!isModel?'attachment':'inline')+'; filename="material.'+(isModel?'glb':f.type)+'"','X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'; style-src 'unsafe-inline'"}})}
-export async function reviewRoomsApi(request,env,prefix,{readJson}){const u=new URL(request.url);if(!u.pathname.startsWith('/api/review-rooms'))return null;const b=env.BUCKET,user=request.headers.get('oai-authenticated-user-id'),email=(request.headers.get('oai-authenticated-user-email')||'').toLowerCase();
+export async function reviewRoomsApi(request,env,prefix,{readJson}){const u=new URL(request.url);
+ const scoped=u.pathname.match(/^\/api\/classrooms\/([a-zA-Z0-9-]{1,80})\/reviews\/([a-zA-Z0-9-]{1,80})\/(.+)$/);
+ if(scoped){u.pathname='/api/review-rooms/'+scoped[3];u.searchParams.set('classroom',scoped[1]);u.searchParams.set('task',scoped[2]);}
+ if(!u.pathname.startsWith('/api/review-rooms'))return null;const b=env.BUCKET,user=request.headers.get('oai-authenticated-user-id'),email=(request.headers.get('oai-authenticated-user-email')||'').toLowerCase();
 try{
+ if(scoped && !/^[a-zA-Z0-9-]{1,80}(?:\/|$)/.test(scoped[3]))throw new RoomError('找不到课程作品。',404);
  if(u.pathname==='/api/review-rooms'&&request.method==='GET'){
    const kind=u.searchParams.get('kind')||'',view=u.searchParams.get('view')||'all',query=(u.searchParams.get('q')||'').trim().slice(0,100);
    const paged=u.searchParams.has('kind')||u.searchParams.has('view')||u.searchParams.has('q')||u.searchParams.has('cursor');
@@ -140,7 +156,7 @@ try{
    return json({invitations:email&&b.pendingReviewInvites?b.pendingReviewInvites(user):[]});
  }
  const acceptBound=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})\/accept-invitation$/);
- if((u.pathname==='/api/review-rooms/accept'||acceptBound)&&request.method==='POST'){
+ if(!scoped&&(u.pathname==='/api/review-rooms/accept'||acceptBound)&&request.method==='POST'){
    const data=await readJson(request,4000);
    let ref,tokenHash;
    if(acceptBound){
@@ -170,25 +186,31 @@ try{
  const m=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})(?:\/(invites|revoke|comments|reply|resolve|versions|read-tasks|verdict|refresh-model|files|models|trash)(?:\/([a-zA-Z0-9-]{1,80}))?)?$/);
  const revisionPath=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})\/versions\/([a-zA-Z0-9-]{1,80})(?:\/(files|models|evidence|ai-views)\/([a-zA-Z0-9-]{1,80})(?:\/([a-zA-Z0-9-]{1,80}))?)?$/);
  if(!m&&!revisionPath)throw new RoomError('评审接口不存在。',404);
- const old=await read(b,roomKey((revisionPath||m)[1]));if(!old)throw new RoomError('评审室不存在。',404);const room=old.value,role=access(room,user);
+ const old=await read(b,roomKey((revisionPath||m)[1]));if(!old)throw new RoomError('评审室不存在。',404);const room=old.value;
+ const grant=scoped?await classroomGrant(b,u,user,room):null;
+ if(scoped&&!grant)throw new RoomError('你没有此课程版本的评阅权限。',403);
+ const role=grant?.role||access(room,user);
+ const renderView=(versionId)=>viewFor(b,prefix,room,role,user,versionId,grant);
+ const requireVersion=id=>{if(grant&&!grant.versions.includes(id))throw new RoomError('此版未授予课程评阅权限。',403);return id};
  const concept=room.kind!=='final';
  if(revisionPath){
    if(request.method!=='GET')throw new RoomError('共享版本接口不存在。',404);
-   const version=await (concept?sharedRevision:finalVersion)(b,room,revisionPath[2]);
+   const version=await (concept?sharedRevision:finalVersion)(b,room,requireVersion(revisionPath[2]));
    if(!revisionPath[3])return json({version});
    if(!concept&&['evidence','ai-views'].includes(revisionPath[3]))return await finalEvidence(b,room,version,...revisionPath.slice(3));
    if(revisionPath[5]||!['files','models'].includes(revisionPath[3]))throw new RoomError('版本材料接口不存在。',404);
-   const f=concept?version.snapshot.files.find(f=>f.id===revisionPath[4]):finalFile(room,version,revisionPath[4]);
+   const f=concept?version.snapshot.files.find(f=>f.id===revisionPath[4]):finalFile(role==='peer'?{...room,comments:[]}:room,version,revisionPath[4]);
    return await roomFile(b,room,f,revisionPath[3]);
  }
  if(!m[2]&&request.method==='GET'){
    const requested=u.searchParams.get('version');
-   const versionId=requested==='latest'?finalLatest(room):requested||room.version.id;
-   const view=await viewFor(b,prefix,room,role,user,versionId);
+   const versionId=requireVersion(requested==='latest'?(grant?.latest||finalLatest(room)):requested||grant?.latest||room.version.id);
+   const view=await renderView(versionId);
    if(!concept)view.aiReview=await finalAiResult(b,room,view.version.id);
    return json({room:view,etag:old.etag});
  }
  if(['files','models'].includes(m[2])&&request.method==='GET'){
+   if(grant)throw new RoomError('请从授予的课堂版本打开材料。',403);
    const f=concept?room.version.snapshot.files.find(f=>f.id===m[3]):finalFile(room,await finalVersion(b,room),m[3]);
    return await roomFile(b,room,f,m[2]);
  }
@@ -210,14 +232,15 @@ try{
    return json({taskSummary:await taskSummary(b,prefix,room,role,user)});
  }
  const tracked=['versions','comments','reply','resolve','verdict'].includes(m[2])&&data.requestId!==undefined;
- const versionId=concept?undefined:data.versionId||room.version.id;
+ const versionId=concept?undefined:requireVersion(data.versionId||grant?.latest||room.version.id);
+ if(role==='peer'&&m[2]!=='comments')throw new RoomError('同伴可以提交互评意见。',403);
  const operation=tracked?{user,action:m[2],id:data.requestId,digest:await digest(JSON.stringify(data))}:null;
  if(operation){
    if(!valid(operation.id))throw new RoomError('操作编号无效。');
    const previous=room.operations?.find(item=>item.user===user&&item.action===operation.action&&item.id===operation.id);
    if(previous){
      if(previous.digest!==operation.digest)throw new RoomError('该操作编号已用于不同内容，请重新提交。',409);
-     return json({room:await viewFor(b,prefix,room,role,user,!concept&&m[2]==='versions'?previous.digest.slice(0,40):versionId),etag:old.etag});
+     return json({room:await renderView(!concept&&m[2]==='versions'?previous.digest.slice(0,40):versionId),etag:old.etag});
    }
  }
  if(m[2]==='versions'){
@@ -228,7 +251,7 @@ try{
  if(request.headers.get('If-Match')!==old.etag)throw new RoomError('讨论已更新，请刷新评审室后重试。',409);
  if(m[2]==='versions'){
    if(concept)await addRevision(b,room,data.projectVersionId);
-   else await addFinalVersion(b,room,data,operation.digest.slice(0,40));
+   else await addFinalVersion(b,room,data,operation.digest.slice(0,40),data.drawingVersionId?(await read(b,prefix+'state.json'))?.value:undefined);
  }
  else if(m[2]==='refresh-model'){
    if(room.kind!=='final'||role!=='owner')throw new RoomError('需要作品所有者权限。',403);
@@ -259,9 +282,9 @@ try{
  else if(m[2]==='invites'){if(room.kind==='final'&&data.role==='reviewer'&&data.perspective!=='教师')throw new RoomError('终评由受邀教师评阅。');if(role!=='owner')throw new RoomError('只有项目所有者可以创建邀请。',403);if(!['reviewer','viewer'].includes(data.role))throw new RoomError('邀请角色无效。');const mentor=data.mentorId?await findMentor(b,prefix,data.mentorId):null;if(data.mentorId&&(!mentor||data.role!=='reviewer'||data.perspective!=='教师'))throw new RoomError('请选择导师名单中的评审者。');const boundEmail=mentor?'':String(data.email||'').trim().toLowerCase();if(boundEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(boundEmail))throw new RoomError('请输入有效的受邀邮箱。');if(data.role==='reviewer'&&!boundEmail&&!mentor)throw new RoomError('请选择导师或填写评审者邮箱。');if(room.invites.filter(i=>!i.revoked).length>=30)throw new RoomError('请先撤销不再使用的邀请。');const days=Number(data.days);if(![1,7,30].includes(days))throw new RoomError('请选择有效期限。');const token=Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join(''),tokenHash=await digest(token),invite={id:crypto.randomUUID(),tokenHash,role:data.role,email:boundEmail,...(mentor?{targetUser:mentor.user,mentorName:mentor.name,inviterName:decodeURIComponent(request.headers.get('oai-authenticated-user-name')||'').slice(0,80)||'作品作者'}:{}),perspective:['教师','同伴','使用者'].includes(data.perspective)?data.perspective:'教师',expiresAt:new Date(Date.now()+days*86400000).toISOString(),createdAt:new Date().toISOString(),revoked:false};if(!concept)await finalVersion(b,room,versionId);room.invites.push(invite);const r=await write(b,roomKey(room.id),old,room);await write(b,'review-invites/'+tokenHash+'.json',null,{roomId:room.id});return json({room:await viewFor(b,prefix,room,role,user,versionId),etag:r.etag,inviteUrl:u.origin+'/#/invite/'+token},201)}
  else if(m[2]==='revoke'){if(role!=='owner')throw new RoomError('只有项目所有者可以撤销邀请。',403);const invite=room.invites.find(i=>i.id===data.inviteId);if(!invite)throw new RoomError('邀请不存在。',404);if(!concept)await finalVersion(b,room,versionId);invite.revoked=true}
  else if(m[2]==='comments'){
- if(role!=='reviewer')throw new RoomError('请由受邀评审者提出问题；项目所有者可回应。',403);
+ if(!['reviewer','peer'].includes(role))throw new RoomError('请由受邀评审者提出问题；项目所有者可回应。',403);
  if(room.comments.length>=150)throw new RoomError('此评审室讨论条数已达到上限。');
- const version=await (concept?sharedRevision:finalVersion)(b,room,data.versionId||room.version.id);
+ const version=await (concept?sharedRevision:finalVersion)(b,room,versionId||data.versionId||room.version.id);
  const anchor=concept?conceptAnchor(version,data.anchor):null;
  const source=required(data.source,160);
  if(anchor?.optionId&&source!=='option-'+anchor.optionId)throw new RoomError('批注对象与方案不一致。');
@@ -269,9 +292,15 @@ try{
  const workflowIds=version.snapshot.workflow?[1,2,3,4,5,6].map(n=>'workflow-'+n):[];
  const optionIds=(version.snapshot.workflow?.options||[]).map(o=>'option-'+o.id);
  const file=version.snapshot.files.find(f=>f.id===source);
- if(source!=='project'&&!optionIds.includes(source)&&!workflowIds.includes(source)&&!paragraphIds.includes(source)&&!file)throw new RoomError('所选位置不属于这个版本。');
+ if(source!=='project'&&!(source==='drawing'&&!concept&&version.snapshot.drawing)&&!optionIds.includes(source)&&!workflowIds.includes(source)&&!paragraphIds.includes(source)&&!file)throw new RoomError('所选位置不属于这个版本。');
  const text=required(data.text,4000),commentId=crypto.randomUUID();
- let point=null,imagePoint=null;
+ let point=null,imagePoint=null,drawingPoint=null;
+ if(data.drawingPoint){
+   const mark=data.drawingPoint;
+   if(concept||source!=='drawing'||!version.snapshot.drawing||data.point||data.imagePoint||!['plan','axon'].includes(mark.view)||
+      ![mark.x,mark.y].every(n=>Number.isFinite(n)&&n>=0&&n<=1))throw new RoomError('概念方案定位无效。');
+   drawingPoint={view:mark.view,x:mark.x,y:mark.y};
+ }
  if(data.point){
    const resultId=file?.conversion?.resultId;
    const coords=v=>Array.isArray(v)&&v.length===3&&v.every(x=>typeof x==='number'&&Number.isFinite(x)&&Math.abs(x)<1e10);
@@ -284,14 +313,16 @@ try{
    }
  }
  if(data.imagePoint){
-   const v=data.imagePoint,pdf=file?.type==='pdf'&&Number.isInteger(v.page)&&v.page>=1&&v.page<=2000;
+   const v=data.imagePoint,pdf=file?.type==='pdf'&&Number.isInteger(v.page)&&v.page>=1&&v.page<=(file.pdfPageCount||2000);
    if(data.point||!file||(!pdf&&!['jpg','png'].includes(file.type))||!['x','y'].every(k=>typeof v[k]==='number'&&Number.isFinite(v[k])&&v[k]>=0&&v[k]<=1))throw new RoomError('图纸定位数据无效。');
-   imagePoint={x:v.x,y:v.y,...(pdf?{page:v.page}:{})};
+   const region=v.region;
+   if(region!==undefined&&(!region||!Number.isFinite(region.width)||!Number.isFinite(region.height)||region.width<.005||region.height<.005||v.x+region.width>1.0000001||v.y+region.height>1.0000001))throw new RoomError('批注框必须位于图纸内。');
+   imagePoint={x:v.x,y:v.y,...(pdf?{page:v.page}:{}),...(region?{region:{width:region.width,height:region.height}}:{})};
  }
- room.comments.push({id:commentId,versionId:version.id,authorId:user,...(anchor?{anchor}:{}),text,task:String(data.task||'').slice(0,1000),source,point,imagePoint,
+ room.comments.push({id:commentId,versionId:version.id,authorId:user,...(anchor?{anchor}:{}),text,task:String(data.task||'').slice(0,1000),source,point,imagePoint,...(drawingPoint?{drawingPoint}:{}),
    authorName:decodeURIComponent(request.headers.get('oai-authenticated-user-name')||'').slice(0,80),kind:['问题','批注','修改任务'].includes(data.kind)?data.kind:'问题',
    ...(!concept&&data.requiresReply===false?{requiresReply:false}:{}),status:!concept&&data.requiresReply===false?'建议':'待回应',
-   author:'受邀'+(room.invites.find(i=>i.id===room.members.find(m=>m.user===user)?.inviteId)?.perspective||'教师'),createdAt:new Date().toISOString(),events:[],replies:[]});
+   author:grant?(role==='peer'?'同伴':'课程教师'):'受邀'+(room.invites.find(i=>i.id===room.members.find(m=>m.user===user)?.inviteId)?.perspective||'教师'),createdAt:new Date().toISOString(),events:[],replies:[]});
  }
  else if(m[2]==='reply'){if(role!=='owner')throw new RoomError('只有项目所有者可以提交学生回应。',403);const c=room.comments.find(c=>c.id===data.commentId);if(!c)throw new RoomError('问题不存在。',404);if(c.replies.length>=30)throw new RoomError('此问题的回应已达到上限。');if((c.events||[]).length>=80)throw new RoomError('此问题的讨论已达到上限，请另建下一轮评审。');const files=[];
  if(!concept&&finalEntryVersion(room,c)!==versionId)throw new RoomError('意见不属于此提交版本。',404);
@@ -325,14 +356,14 @@ try{
  }
  else if(m[2]==='resolve'){if(role!=='reviewer')throw new RoomError('只有受邀评审者可以复核。',403);const c=room.comments.find(c=>c.id===data.commentId);if(!c||!['继续修改','已完成'].includes(data.status))throw new RoomError('问题或处理状态无效。');
  if(!concept&&finalEntryVersion(room,c)!==versionId)throw new RoomError('意见不属于此提交版本。',404);
- if(c.authorId&&c.authorId!==user)throw new RoomError('请由原提问者复核此问题。',403);
+ if(!grant&&c.authorId&&c.authorId!==user)throw new RoomError('请由原提问者复核此问题。',403);
  if(c.requiresReply===false)throw new RoomError('建议项不需要复核。',409);
  if(c.authorId&&c.status!=='待复核')throw new RoomError('学生回应后即可复核。',409);
  if((c.events||[]).length>=80)throw new RoomError('此问题的讨论已达到上限，请另建下一轮评审。');c.status=data.status;c.events=[...(c.events||[]),{id:crypto.randomUUID(),role:'受邀'+(room.invites.find(i=>i.id===room.members.find(m=>m.user===user)?.inviteId)?.perspective||'教师'),status:data.status,at:new Date().toISOString()}]}
  else throw new RoomError('评审接口不存在。',404);
  if(operation)room.operations=[...(room.operations||[]),operation].slice(-1500);
  const saved=await write(b,roomKey(room.id),old,room);
- return json({room:await viewFor(b,prefix,room,role,user,!concept&&m[2]==='versions'?operation.digest.slice(0,40):versionId),etag:saved.etag});
+ return json({room:await renderView(!concept&&m[2]==='versions'?operation.digest.slice(0,40):versionId),etag:saved.etag});
 }catch(error){
  if(error instanceof RoomError)return json({error:error.message},error.status);
  if(error instanceof SyntaxError)return json({error:'请求格式无效。'},400);

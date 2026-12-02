@@ -2,6 +2,7 @@ import {areaOf, boundsOf, edgeDistance, footprintOf, interiorPointOf, isPolygon,
 export {areaOf, edgeDistance, round};
 import {validateUnderlay,underlaySvg} from './plan-underlay.js';
 import {validateStrokes} from './plan-geometry.js';
+import {massControlPoints,massFaces,massRing,validateMass} from './mass-geometry.js';
 import {requirementAreas} from './program-requirements.js';
 export const PLAN_LINEAGE_HEADER='X-Plan-Lineage';
 
@@ -98,6 +99,7 @@ export function validatePlan(value, program, {maxSpaces=80, bounded=false} = {})
     lineages.add(lineage);
     const footprint = validateFootprint(space);
     const result = {id:space.id, programId:space.programId, ...footprint, height:round(space.height)};
+    if(space.mass){const mass=validateMass(space.mass,result);if(mass)result.mass=mass;}
     if(space.sourceSpaceId)result.sourceSpaceId=lineage;
     if (space.label) result.label = String(space.label).slice(0,80);
     if (bounded && (outsidePlan(space, value) || outsidePlan(result, {width:round(value.width),depth:round(value.depth)}))) {
@@ -112,7 +114,7 @@ export function validatePlan(value, program, {maxSpaces=80, bounded=false} = {})
 function spaceSvg(space, program, bad, font, {interactive, selected, resizable}) {
   const index = program.findIndex(p => p.id === space.programId);
   const label = space.label || program[index]?.name || '空间';
-  const polygon = isPolygon(space);
+  const polygon = isPolygon(space)||Boolean(space.mass);
   const {x,y,width,depth} = boundsOf(space);
   const [centerX,centerY] = interiorPointOf(space), labelX = centerX-x, labelY = centerY-y;
   const area = round(areaOf(space));
@@ -122,12 +124,13 @@ function spaceSvg(space, program, bad, font, {interactive, selected, resizable})
   const points = polygon ? footprintOf(space).map(([vx,vy]) => [round(vx-x),round(vy-y)]) : [];
   const shape = polygon ? `<polygon points="${points.map(p => p.join(',')).join(' ')}" ${paint}/>` :
     `<rect width="${width}" height="${depth}" rx=".12" ${paint}/>`;
-  const controls = !interactive || !resizable || !selected ? '' : polygon ? points.map(([vx,vy],i) =>
+  const controls = !interactive || !resizable || !selected || space.mass ? '' : polygon ? points.map(([vx,vy],i) =>
     `<circle class="studio-vertex" data-vertex-index="${i}" cx="${vx}" cy="${vy}" r=".32" fill="#365f7e" stroke="white" stroke-width=".08"/>`).join('') :
     `<rect class="studio-resize-hit" data-resize-space="${space.id}" x="${width-.6}" y="${depth-.6}" width="1.2" height="1.2" fill="transparent"/><circle class="studio-resize-handle" cx="${width}" cy="${depth}" r=".23" fill="#365f7e" stroke="white" stroke-width=".08" pointer-events="none"/>`;
+  const roof=space.mass?'<polygon points="'+massRing(space,space.height).map(([px,py])=>[round(px-x),round(py-y)].join(',')).join(' ')+'" fill="none" stroke="#687962" stroke-width=".08" stroke-dasharray=".3 .2" pointer-events="none"/>':'';
   const description = polygon ? `多边形，${area} 平方米` : `${width}乘${depth}米，可拖动或用方向键移动`;
   const interaction = interactive ? `data-space-id="${esc(space.id)}" tabindex="0" role="button" aria-label="${esc(label)}，${description}"` : '';
-  return `<g ${interaction} class="sp-space ${selected?'selected':''}" transform="translate(${x} ${y})">${shape}
+  return `<g ${interaction} class="sp-space ${selected?'selected':''}" transform="translate(${x} ${y})">${shape}${roof}
     <title>${esc(label)} · ${area} m² · ${space.height} m 高</title>
     <text x="${labelX}" y="${labelY-.2}" text-anchor="middle" font-size="${Math.min(font,width/Math.max(3,Math.min(label.length,12))*.8)}" fill="#2f4538" pointer-events="none">${esc(label.slice(0,12))}</text>
     <text x="${labelX}" y="${labelY+font}" text-anchor="middle" font-size="${Math.min(font*.8,width/9)}" fill="#65745c" pointer-events="none">${area} m²</text>${controls}</g>`;
@@ -182,12 +185,43 @@ export function axonHeightScale(camera={}) {return AXON_HEIGHT_SCALE*Math.cos(ca
 const project=axonProjection();
 const pol = points => points.map(p => project(...p).map(round).join(',')).join(' ');
 
-export function axonFaces(space, program, {interactive=false, selected='',camera}={}) {
+export function axonFaces(space, program, {interactive=false, selected='',camera,sculpt=false,layer='',locked=[]}={}) {
   const project=axonProjection(camera),pol=points=>points.map(p=>project(...p).map(round).join(',')).join(' ');
   const points = footprintOf(space);
   const index = program.findIndex(p=>p.id===space.programId);
   const color = PLAN_COLORS[Math.max(0,index)%PLAN_COLORS.length], h = space.height;
   const label = esc(space.label||program[index]?.name||'空间');
+  const active=interactive&&selected===space.id;
+  if(space.mass||sculpt){
+    const yaw=camera?.yaw??Math.PI/4,pitch=camera?.pitch??Math.PI/6;
+    const distance=p=>Math.cos(pitch)*(p[0]*Math.sin(yaw)+p[1]*Math.cos(yaw))+p[2]*Math.sin(pitch);
+    const visible=massFaces(space).map(face=>{
+      const screen=face.points.map(point=>project(...point));
+      const [a,b,c]=screen;
+      const winding=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+      return {...face,winding,order:face.points.reduce((sum,p)=>sum+distance(p),0)/face.points.length};
+    }).filter(face=>face.winding>-.0001).sort((a,b)=>a.order-b.order);
+    const controls=new Set();
+    const polygons=visible.map(face=>{
+      const [a,b,c]=face.points;
+      const u=b.map((value,i)=>value-a[i]),v=c.map((value,i)=>value-a[i]);
+      const normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+      const shade=.88+((normal[2]*.15-normal[0]*.13+normal[1]*.12)/(Math.hypot(...normal)||1));
+      const direction=face.axis.join(',');
+      const labelShape=face.roof?'屋面':'侧墙';
+      const focus=interactive&&!controls.has(direction)?`tabindex="0" aria-label="${label} ${labelShape}"`:'';
+      controls.add(direction);
+      const selector=sculpt?`data-sculpt="${esc(space.id)}" data-source-point="${face.point.join(',')}" data-mass-axis="${direction}" ${focus}`:
+        interactive&&face.roof?`data-roof="${esc(space.id)}" ${focus}`:'';
+      return `<polygon points="${pol(face.points)}" fill="${color}" stroke="${color}" stroke-width=".45" style="filter:brightness(${shade})" ${selector}/>`;
+    }).join('');
+    const handles=sculpt&&active&&layer!==''?massControlPoints(space).filter(row=>Math.floor(row.index/16)===Number(layer)).map(row=>{
+      const [x,y]=project(...row.position),fixed=locked.includes(row.index);
+      return `<circle cx="${round(x)}" cy="${round(y)}" r="3.1" fill="${fixed?'#a64b27':'#2c6893'}" stroke="white" stroke-width=".8"
+        data-sculpt="${esc(space.id)}" data-cage-point="${row.index}" data-source-point="${row.source.join(',')}" data-mass-axis="${layer==='0'?'1,0,0':'0,0,1'}" tabindex="0" aria-label="${label} 控制点 ${row.index+1}${fixed?'，已固定':''}"/>`;
+    }).join(''):'';
+    return `${polygons}${handles}<title>${label} · 高度基准 ${h} m</title>`;
+  }
   const winding = points.reduce((sum,[x,y],i)=>{
     const [nx,ny]=points[(i+1)%points.length];
     return sum+x*ny-y*nx;
@@ -198,22 +232,26 @@ export function axonFaces(space, program, {interactive=false, selected='',camera
     .map(([a,b])=>`<polygon points="${pol([a,b,[...b,h],[...a,h]])}" fill="${color}" opacity="${b[1]>a[1]?'.65':'1'}"/>`).join('');
   const handle=interactive?`data-roof="${esc(space.id)}" tabindex="0" role="slider" aria-label="${label}高度（米）" aria-valuemin="1" aria-valuemax="30" aria-valuenow="${h}"`:'';
   const [cx,cy]=project(...interiorPointOf(space),h);
-  const active=interactive&&selected===space.id;
   return `${sides}<polygon points="${pol(boundary.map(p=>[...p,h]))}" fill="${color}" ${handle} ${active?'stroke="#365f7e" stroke-width="1.6"':''}/>
     ${active?`<text x="${cx}" y="${cy}" text-anchor="middle" pointer-events="none" fill="#254537" stroke="none" font-size="8">${h} m</text>`:''}
     <title>${label} · 高 ${h} m</title>`;
 }
 
 export function axonViewBox(plans,camera){
-  const project=axonProjection(camera), all=[];
+  const project=axonProjection(camera);
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  function include(point){
+    const [x,y]=project(...point);
+    minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);
+  }
   for(const plan of plans){
-    for(const p of [[0,0],[plan.width,0],[plan.width,plan.depth],[0,plan.depth]])all.push(project(...p));
-    for(const space of plan.spaces)for(const point of footprintOf(space)){
-      all.push(project(...point),project(...point,space.height));
+    for(const point of [[0,0],[plan.width,0],[plan.width,plan.depth],[0,plan.depth]])include(point);
+    for(const space of plan.spaces){
+      if(space.mass)for(const face of massFaces(space))for(const point of face.points)include(point);
+      else for(const point of footprintOf(space)){include(point);include([...point,space.height]);}
     }
   }
-  const minX=Math.min(...all.map(p=>p[0]))-35, minY=Math.min(...all.map(p=>p[1]))-35;
-  return [minX,minY,Math.max(...all.map(p=>p[0]))-minX+35,Math.max(...all.map(p=>p[1]))-minY+50].join(' ');
+  return [minX-35,minY-35,maxX-minX+70,maxY-minY+85].join(' ');
 }
 
 export function axonSvg(plan, program = [], options={}) {
