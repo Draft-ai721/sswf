@@ -116,15 +116,26 @@
 .studio-layers { display:grid; gap:10px; }
 .studio-space-target { font-size:11px; white-space:nowrap; }
 .studio-message[hidden],.studio-canvas-history[hidden] { display:none; }
-.studio-sculpt-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem;padding:.5rem .75rem;background:#f6f8ef;border-bottom:1px solid #dce2d4}
-.studio-sculpt-tools label{display:flex;align-items:center;gap:.4rem}
-.studio-sculpt-tools [role=status]{font-size:.8rem;color:#4a5846}
-[data-sculpt]{cursor:grab}
-[data-sculpt]:focus-visible{stroke:#264e7a;stroke-width:2}
-.studio-sculpt-more label,.studio-sculpt-section label{display:inline-flex;margin-left:.4rem}
-.studio-sculpt-more summary,.studio-sculpt-section summary{cursor:pointer}
-#studio-sculpt-step{width:5rem}
-[data-sculpt-section-view]{display:flex;gap:.55rem;align-items:center}
-[data-sculpt-section-view] svg{width:clamp(8rem,34vw,16rem);height:5rem;background:#fffef7}
+.axon-base-outline{fill:none;stroke:#365f7e;stroke-width:1.5;stroke-dasharray:4 3;pointer-events:none}
+.axon-base-handle{cursor:grab;outline:none;touch-action:none}
+.axon-base-handle:active{cursor:grabbing}
+.axon-base-dot{fill:#365f7e;stroke:#fff;stroke-width:2;pointer-events:none}
+.axon-base-handle:is(:hover,:focus-visible) .axon-base-dot{fill:#24435b;stroke:#e7b266;stroke-width:3}
 .classroom-issue{display:block;font-size:.86rem;text-decoration:underline}
 [data-frozen-drawing] .drawing-version-pin{cursor:pointer}
+
+.studio-skill-menu{position:relative}
+.studio-skill-menu summary{cursor:pointer;font-size:11px;padding:5px 7px}
+.studio-skill-menu[open]>div{position:absolute;z-index:5;bottom:100%;left:0;min-width:130px;padding:6px;display:grid;gap:4px;background:#fffefa;border:1px solid #dce4d4;border-radius:6px}
+.studio-skill-menu button{text-align:left;white-space:nowrap}
+.studio-skill-report,.studio-trace-preview{font-size:14px}
+.studio-skill-note,.studio-skill-evidence{background:#fff;border:1px solid #dce4d4;border-radius:8px;padding:12px;margin:10px 0}
+.studio-skill-report h3{font-size:15px;margin:0 0 6px}
+.studio-skill-evidence summary{cursor:pointer;font-weight:600}
+.studio-skill-evidence-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:12px}
+.studio-skill-evidence ul{max-height:290px;overflow:auto;margin:8px 0;padding:0;list-style:none}
+.studio-skill-evidence li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;border-top:1px solid #e3e8de;padding:7px 0}
+.studio-skill-evidence button{color:#285d91;text-decoration:underline}
+.studio-trace-preview .studio-trace-overlay{margin:10px 0;background:#fff;border:1px solid #dce4d4;border-radius:8px}
+.studio-trace-overlay svg{width:100%;height:clamp(220px,54vh,620px);display:block}
+.studio-trace-overlay .sp-space>polygon,.studio-trace-overlay .sp-space>rect{fill-opacity:.24}

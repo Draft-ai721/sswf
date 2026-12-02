@@ -36,7 +36,7 @@ export function endpointAtLength(start, direction, meters) {
 }
 
 export function spaceWithEdgeLength(space, edgeIndex, meters) {
-  if(space.mass)throw Error('曲面底边请在体块模式中推敲。');
+  if(space.mass)throw Error('旧版曲面的底边需在体块视图中改为直墙后编辑。');
   const vertices = footprintOf(space);
   if (!Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex >= vertices.length) {
     throw Error('请选择要调整的边。');
@@ -49,6 +49,31 @@ export function spaceWithEdgeLength(space, edgeIndex, meters) {
     return {...space, [edgeIndex % 2 ? 'depth' : 'width']:round(meters)};
   }
   return {...space, geometry:{kind:'polygon',vertices:validateVertices(vertices.map((point,i) => i === endIndex ? next : point))}};
+}
+
+export function moveBaseVertex(space, index, point, plan) {
+  if (space.mass) throw Error('请先将旧版曲面改为直墙。');
+  const vertices = footprintOf(space);
+  if (!Number.isInteger(index) || index < 0 || index >= vertices.length) {
+    throw Error('请选择要拖动的底面角点。');
+  }
+  if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite)) {
+    throw Error('底面角点坐标无效。');
+  }
+  const coordinates = point.map(round);
+  const [x, y] = coordinates;
+  if (x < 0 || x > plan.width || y < 0 || y > plan.depth) {
+    throw Error('底面角点已到画布边界。');
+  }
+  if (vertices[index].every((value, axis) => round(value) === coordinates[axis])) return space;
+  const geometry = {kind:'polygon', vertices:validateVertices(vertices.map((vertex,i) => i === index ? coordinates : vertex))};
+  const next = {...space, geometry};
+  delete next.x;
+  delete next.y;
+  delete next.width;
+  delete next.depth;
+  if (outsidePlan(next, plan)) throw Error('底面已超出画布。');
+  return next;
 }
 
 export function snapPlanPoint(raw, {outlines, previous, radius, enabled = true}) {

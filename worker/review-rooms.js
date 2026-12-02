@@ -1,4 +1,5 @@
 import {RoomError,valid,versionSummaries,sharedRevision,addRevision,conceptAnchor,conceptTasks,taskSummary,markTasksRead} from './concept-revisions.js';
+import {houseDraft,houseSummary,importHouseSpec,publishedHouse,publishHouse,renderHousePlan} from './house-plans.js';
 import {modelSnapshot} from './models.js';
 import {findMentor} from './mentors.js';
 import {classroomGrant} from './classrooms.js';
@@ -23,7 +24,7 @@ async function viewFor(b,prefix,room,role,user,versionId,grant){
  else{
    const version=await finalVersion(b,room,versionId);
    const verdicts=finalVerdicts(room,version.id);
-   Object.assign(view,{version,verdicts,verdict:verdicts.at(-1),latestVersionId:finalLatest(room),
+   Object.assign(view,{version,housePlan:houseSummary(await publishedHouse(b,room,version)),verdicts,verdict:verdicts.at(-1),latestVersionId:finalLatest(room),
      verdictHistory:finalVerdictHistory(room,version.id).map(({authorId,...row})=>row),
      versions:versionSummaries(room),revisionSelected:version.id!==room.version.id,
      comments:view.comments.filter(c=>finalEntryVersion(room,c)===version.id)});
@@ -185,14 +186,41 @@ try{
  }
  const m=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})(?:\/(invites|revoke|comments|reply|resolve|versions|read-tasks|verdict|refresh-model|files|models|trash)(?:\/([a-zA-Z0-9-]{1,80}))?)?$/);
  const revisionPath=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})\/versions\/([a-zA-Z0-9-]{1,80})(?:\/(files|models|evidence|ai-views)\/([a-zA-Z0-9-]{1,80})(?:\/([a-zA-Z0-9-]{1,80}))?)?$/);
- if(!m&&!revisionPath)throw new RoomError('评审接口不存在。',404);
- const old=await read(b,roomKey((revisionPath||m)[1]));if(!old)throw new RoomError('评审室不存在。',404);const room=old.value;
+ const housePath=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})\/versions\/([a-zA-Z0-9-]{1,80})\/house-plan(?:\/(view|download|draft))?$/);
+ if(!m&&!revisionPath&&!housePath)throw new RoomError('评审接口不存在。',404);
+ const old=await read(b,roomKey((housePath||revisionPath||m)[1]));if(!old)throw new RoomError('评审室不存在。',404);const room=old.value;
  const grant=scoped?await classroomGrant(b,u,user,room):null;
  if(scoped&&!grant)throw new RoomError('你没有此课程版本的评阅权限。',403);
  const role=grant?.role||access(room,user);
  const renderView=(versionId)=>viewFor(b,prefix,room,role,user,versionId,grant);
  const requireVersion=id=>{if(grant&&!grant.versions.includes(id))throw new RoomError('此版未授予课程评阅权限。',403);return id};
  const concept=room.kind!=='final';
+ if(housePath){
+   if(concept)throw new RoomError('仅作品评阅可以挂载户型设计器。',404);
+   const version=await finalVersion(b,room,requireVersion(housePath[2]));
+   const action=housePath[3];
+   if(request.method==='GET'&&['view','download'].includes(action)){
+     const draft=u.searchParams.get('draft');
+     if(draft&&role!=='owner')throw new RoomError('只有作品作者能打开户型草稿。',403);
+     const plan=draft?await houseDraft(b,room,version,draft):await publishedHouse(b,room,version);
+     if(!plan)throw new RoomError('该版本尚未发布户型设计器。',404);
+     const template=typeof env.HOUSE_PLAN_TEMPLATE==='function'?await env.HOUSE_PLAN_TEMPLATE():env.HOUSE_PLAN_TEMPLATE;
+     return renderHousePlan(template,plan,action==='download');
+   }
+   if(request.method==='POST'&&(!action||action==='draft')){
+     if(role!=='owner'||room.owner!==user)throw new RoomError('请由作品作者挂载户型设计器。',403);
+     if(room.trashedAt)throw new RoomError('请先恢复回收站中的作品。',409);
+     const data=await readJson(request,action==='draft'?192*1024:4000);
+     if(action==='draft'){
+       if(await publishedHouse(b,room,version))throw new RoomError('此版已有户型设计器。',409);
+       const draft=await importHouseSpec(b,room,version,data);
+       return json({draft:houseSummary(draft)},201);
+     }
+     const plan=await publishHouse(b,room,version,data.draftId);
+     return json({housePlan:houseSummary(plan)});
+   }
+   throw new RoomError('户型设计器接口不存在。',404);
+ }
  if(revisionPath){
    if(request.method!=='GET')throw new RoomError('共享版本接口不存在。',404);
    const version=await (concept?sharedRevision:finalVersion)(b,room,requireVersion(revisionPath[2]));
@@ -292,7 +320,8 @@ try{
  const workflowIds=version.snapshot.workflow?[1,2,3,4,5,6].map(n=>'workflow-'+n):[];
  const optionIds=(version.snapshot.workflow?.options||[]).map(o=>'option-'+o.id);
  const file=version.snapshot.files.find(f=>f.id===source);
- if(source!=='project'&&!(source==='drawing'&&!concept&&version.snapshot.drawing)&&!optionIds.includes(source)&&!workflowIds.includes(source)&&!paragraphIds.includes(source)&&!file)throw new RoomError('所选位置不属于这个版本。');
+ const houseSource=source==='house-plan'&&!concept&&await publishedHouse(b,room,version);
+ if(source!=='project'&&!houseSource&&!(source==='drawing'&&!concept&&version.snapshot.drawing)&&!optionIds.includes(source)&&!workflowIds.includes(source)&&!paragraphIds.includes(source)&&!file)throw new RoomError('所选位置不属于这个版本。');
  const text=required(data.text,4000),commentId=crypto.randomUUID();
  let point=null,imagePoint=null,drawingPoint=null;
  if(data.drawingPoint){

@@ -10,7 +10,7 @@ const notes=(heading,rows)=>rows?.length?`<h3>${heading}</h3><ul>${rows.map(row=
 
 export function finalArchiveHtml(room,figures=[],capturedAt=new Date().toISOString()){
   const v=room.version,work=v.snapshot,ai=room.aiReview;
-  const source=id=>work.files.find(file=>file.id===id)?.name||'作品整体';
+  const source=id=>id==='house-plan'?'户型设计器':work.files.find(file=>file.id===id)?.name||'作品整体';
   const drawing=work.drawing;
   const rendered=figures.map(({caption,data})=>image(data)?`<figure><img src="${data}" alt="${esc(caption)}"><figcaption>${esc(caption)}</figcaption></figure>`:
     `<p class="meta">${esc(caption)}</p>`).join('');
@@ -24,6 +24,8 @@ export function finalArchiveHtml(room,figures=[],capturedAt=new Date().toISOStri
   <p class="meta">${esc(v.label)} · 提交于 ${date(v.createdAt)}<br>版本编号 ${esc(v.id)} · 导出于 ${date(capturedAt)}</p>
   ${v.note?`<h2>修订说明</h2><p>${text(v.note)}</p>`:''}${work.description?`<h2>设计说明</h2><p>${text(work.description)}</p>`:''}
   <h2>本版材料</h2>${notes('原件清单',work.files.map(file=>file.name))}
+  ${room.housePlan?`<h3>户型设计器</h3><p>${esc(room.housePlan.name)} · ${room.housePlan.floors} 层</p>`+
+    notes('户型待核对',room.housePlan.notes||[]):''}
   ${drawing?`<h3>${esc(drawing.title)}</h3>${finalDrawing(drawing,'plan',room.comments)}${finalDrawing(drawing,'axon',room.comments)}`:''}${rendered}
   <h2>教师审查</h2>${(room.verdictHistory||room.verdicts).map(row=>`<article><small>${esc(row.author)} · ${date(row.createdAt)}</small><h3>${esc(row.decision)}</h3><p>${text(row.text)}</p></article>`).join('')||'<p>此版暂无教师总评。</p>'}
   <h3>定位意见与回应</h3>${room.comments.map((row,index)=>`<article><small>意见 ${index+1} · ${esc(row.authorName||row.author)} · ${date(row.createdAt)} · ${esc(row.status)}</small>

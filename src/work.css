@@ -132,3 +132,9 @@ body { background:#f8f9f6; }
 .drawing-region-preview{pointer-events:none;border-style:dashed;z-index:2}
 .drawing-region-preview[hidden]{display:none}
 [data-drawing-region][aria-pressed=true]{background:#dfe9d8;color:#233c25}
+
+.review-house-plan h2{margin:0;font-size:17px}
+.review-house-plan>details{margin:8px 0}
+.house-plan-frame{display:block;width:100%;height:clamp(420px,67vh,760px);border:1px solid #dce4d4;border-radius:8px;background:#f8faf6}
+.review-house-plan .modal-actions{margin-top:12px}
+@media(max-width:600px){.house-plan-frame{height:70vh;min-height:450px}}

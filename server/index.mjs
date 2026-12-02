@@ -10,6 +10,8 @@ import {Auth,safeReturn} from './auth.mjs';
 import {api,pauseWorkspaceWrites,workspaceReadOnly} from '../worker/api.js';
 import {pilotRecorder,releaseRevision} from './pilot-events.mjs';
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.txt':'text/plain; charset=utf-8','.bcmap':'application/octet-stream','.pfb':'application/octet-stream','.ttf':'font/ttf'};
+let houseTemplate;
+const housePlanTemplate=()=>houseTemplate??=readFile(new URL('../vendor/house-plan-designer/template.html',import.meta.url),'utf8');
 const CSP="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 async function persistentSecret(path,make){try{return (await readFile(path,'utf8')).trim()}catch(e){if(e.code!=='ENOENT')throw e;const secret=make();try{await writeFile(path,secret,{mode:0o600,flag:'wx'});return secret}catch(e){if(e.code!=='EEXIST')throw e;return (await readFile(path,'utf8')).trim()}}}
@@ -23,7 +25,7 @@ export async function createStudioServer(options={}){
  if(Buffer.from(aiSecret,'base64').length!==32)throw Error('AI_SECRET_ENCRYPTION_KEY must encode 32 bytes.');
  const origin=options.origin||config.PUBLIC_URL||(config.RAILWAY_PUBLIC_DOMAIN?'https://'+config.RAILWAY_PUBLIC_DOMAIN:'http://localhost:'+(config.PORT||3000));
  const canonical=new URL(origin);if(canonical.pathname!=='/'||canonical.search||canonical.hash||canonical.username||canonical.password)throw Error('PUBLIC_URL must be an origin without a path.');
- const auth=new Auth(db,{bootstrapToken,origin:canonical.origin}),bucket=new SqliteBucket(db),env={...config,AI_PROVIDER:config.AI_PROVIDER||'deepseek',AI_SECRET_ENCRYPTION_KEY:aiSecret,BUCKET:bucket};
+ const auth=new Auth(db,{bootstrapToken,origin:canonical.origin}),bucket=new SqliteBucket(db),env={...config,AI_PROVIDER:config.AI_PROVIDER||'deepseek',AI_SECRET_ENCRYPTION_KEY:aiSecret,BUCKET:bucket,HOUSE_PLAN_TEMPLATE:housePlanTemplate};
  const revision=releaseRevision(config),recordPilot=pilotRecorder({enabled:config.STUDIO_PILOT_TELEMETRY==='1',key:aiSecret,
    revision,cookieName:auth.cookieName,sink:options.pilotLog});
  async function handle(request){

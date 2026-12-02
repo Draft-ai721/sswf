@@ -4,12 +4,12 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {areaOf, axonSvg, edgeDistance, planMetrics, planSvg, validatePlan} from '../shared/space-planning.js';
-import {applyStudioActions, captureDraft, DraftHistory, prepareStudio} from '../shared/studio-actions.js';
+import {applyStudioActions, captureDraft, draftKey, DraftHistory, prepareStudio} from '../shared/studio-actions.js';
 import {createStudioServer} from '../server/index.mjs';
 import {createSeed} from '../src/data.js';
 import {reportHtml} from '../src/reports.js';
 import {validateOutput} from '../worker/ai-contract.js';
-import {endpointAtLength,snapPlanPoint} from '../shared/plan-geometry.js';
+import {endpointAtLength,moveBaseVertex,snapPlanPoint} from '../shared/plan-geometry.js';
 
 const vertices = [[2,3],[10,3],[10,6],[6,6],[6,9],[2,9]];
 const legacy = {id:'outline', programId:'reading', label:'阅览', x:2, y:3, width:8, depth:6, height:3};
@@ -32,6 +32,26 @@ test('Precise edges preserve geometry representation and reject stale or invalid
   assert.throws(()=>edit('outline',2,4,vertices.slice(1)),/轮廓已变化/);
   assert.throws(()=>edit('outline',2,8.5),/不能交叉/);
   assert.deepEqual(option.plan.spaces[0].geometry.vertices,vertices);
+});
+
+test('Moving a base corner converts a rectangle and preserves height, identity and the other corners', () => {
+  const p = prepareStudio({id:'base-corner',name:'体块角点'});
+  const source = {...legacy, sourceSpaceId:'source'};
+  p.workflow.program = program;
+  p.workflow.options[0].plan = planWith(source);
+  const edit={type:'move_base_vertex',targetId:source.id,expected:draftKey(source),vertexIndex:2,point:[12,10]};
+  const {project:updated,summary}=applyStudioActions(p,[edit]);
+  assert.match(summary,/58㎡/);
+  const space=updated.workflow.options[0].plan.spaces[0];
+  assert.deepEqual(space.geometry.vertices,[[2,3],[10,3],[12,10],[2,9]]);
+  assert.equal(space.height,3);
+  assert.equal(space.sourceSpaceId,'source');
+  assert.equal(areaOf(space),58);
+  assert.equal(moveBaseVertex(source,2,[10,9],planWith(source)),source);
+  assert.throws(()=>applyStudioActions(updated,[edit]),/体块已被修改/);
+  assert.throws(()=>applyStudioActions(p,[{...edit,point:[8,2]}]),/交叉或相触/);
+  assert.throws(()=>applyStudioActions(p,[{...edit,point:[21,10]}]),/画布边界/);
+  assert.equal(p.workflow.options[0].plan.spaces[0].geometry,undefined);
 });
 
 test('Snapping prioritizes endpoints then midpoints and orthogonal alignment, with a precision bypass', () => {

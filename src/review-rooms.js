@@ -15,6 +15,7 @@ import {esc,category} from './materials.js';
 const date=s=>new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 import {reviewEndpoint} from './classroom-links.js';
 import {finalDrawingComparisonFields,mountFinalDrawingComparison} from './final-drawing.js';
+import {draftHouseMarkup,houseDraftFromForm,houseEndpoint,houseSetupFields} from './review-house-plan.js';
 import {mountFinalImport} from './final-import.js';
 import {canMarkDrawing,drawingPin,drawingRegionToggle,mountDrawingMarks} from './review-image-annotations.js';
 const roles={owner:'项目所有者',reviewer:'受邀评审者',viewer:'只读访客'};
@@ -233,7 +234,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
      material:selected!=='report'&&selected!=='concept-plan'?material(forMaterial(),p.files.find(f=>f.id===selected)):'',
      invites:r.role==='owner'?invites(r):''});
  }
- function sourceLabel(r,id){return id.startsWith('option-')?'备选方案 · '+(r.version.snapshot.workflow?.options.find(o=>o.id===id.slice(7))?.title||'版本方案'):id.startsWith('workflow-')?'设计阶段 · '+(DESIGN_STAGES[Number(id.slice(9))-1]?.name||'未知'):id==='project'?'项目整体':id.startsWith('report-')?'汇报第 '+id.slice(7)+' 段':r.version.snapshot.files.find(f=>f.id===id)?.name||'版本材料'}
+ function sourceLabel(r,id){return id.startsWith('option-')?'备选方案 · '+(r.version.snapshot.workflow?.options.find(o=>o.id===id.slice(7))?.title||'版本方案'):id.startsWith('workflow-')?'设计阶段 · '+(DESIGN_STAGES[Number(id.slice(9))-1]?.name||'未知'):id==='house-plan'?'户型设计器':id==='project'?'项目整体':id.startsWith('report-')?'汇报第 '+id.slice(7)+' 段':r.version.snapshot.files.find(f=>f.id===id)?.name||'版本材料'}
  function material(r,f){if(!f)return '<p>请选择版本材料。</p>';const base=revisionBase(r);return `<h3>${esc(f.name)}</h3><p class="muted">${esc(category(f))} · ${esc(f.versionLabel||'初始上传')}<br>${esc(f.purpose||'')}</p>${f.type==='skp'?f.conversion?.status==='ready'?'<div class="model-area room-model" id="room-model" data-file="'+esc(f.id)+'"><div class="model-loading">正在加载共享模型…</div></div><div class="row"><button class="btn secondary small" data-action="room-camera">轴测复位</button>'+(canMarkDrawing(r)?'<button class="btn secondary small" data-action="room-pin">在模型表面定位提问</button>':'')+'</div>':'<div class="empty">此快照未保存可用的模型转换结果。</div>':f.type==='pdf'?pdfSheet(r,f,pdfPage,base):`<div data-drawing-markup>${drawingRegionToggle(r)}<div class="room-image-stage"><img class="shared-image" id="room-image" data-file="${f.id}" alt="${esc(f.name)}${r.role==='reviewer'?'，点击图纸添加定位问题':''}" src="${base}/files/${f.id}">${r.comments.filter(c=>c.source===f.id&&c.imagePoint).map(drawingPin).join('')}</div>${r.role==='reviewer'?'<p class="muted">点击图纸上的具体位置提出问题，批注绑定此提交版本。</p>':''}</div>`}<div class="row"><a class="btn text" href="${base}/files/${f.id}" download>下载此版本原文件</a>${r.role==='reviewer'?`<button class="btn text" data-action="room-comment" data-id="${f.id}">围绕此材料提问</button>`:''}</div>`}
  function invites(r){return `<section class="panel invite-panel"><h2>共享与授权</h2><form id="room-invite-form"><div class="form-field"><label>邀请角色</label><select name="role"><option value="reviewer">评审者 · 可提问和复核</option><option value="viewer">只读访客</option></select></div><div class="form-field"><label>参与视角</label><select name="perspective"><option>教师</option>${r.kind==='final'?'':'<option>同伴</option><option>使用者</option>'}</select></div><div class="form-field"><label for="invite-mentor">从导师名单选择</label><select name="mentorId" id="invite-mentor"><option value="">使用邮箱邀请</option></select><a class="btn text" href="/account#mentor-settings" target="_blank" rel="noopener">管理导师名单</a></div><div class="form-field"><label>受邀账号邮箱</label><input type="email" name="email" maxlength="200" placeholder="未选导师时，评审者需填写邮箱"><small>邮箱须与受邀者登录账号一致。只读邀请若不填邮箱，持链接并登录的人都可加入。</small></div><div class="form-field"><label>有效期</label><select name="days"><option value="7">7 天</option><option value="1">1 天</option><option value="30">30 天</option></select></div><button class="btn primary small" type="submit">生成邀请链接</button></form><div class="invite-list">${r.invites.map(i=>`<article><b>${roles[i.role]}</b><p>${esc(i.mentorName||i.email||'持链接可加入')}<br>至 ${date(i.expiresAt)} · 已加入 ${i.acceptedCount||0} 人</p>${i.revoked?'<span class="tag gray">已撤销</span>':`<button class="btn text" data-action="room-revoke" data-id="${i.id}">撤销授权</button>`}</article>`).join('')}</div></section>`}
  async function mutate(action,data){
@@ -258,6 +259,29 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    toast(trashed?'作品已移到回收站。':'作品已恢复。');
  }
  async function submit(form){const d=Object.fromEntries(new FormData(form));
+ if(['room-house-ai-form','room-house-import-form','room-house-publish-form'].includes(form.id)){
+   const snapshot=record,r=snapshot?.room,stamp=navigation;
+   if(!r||r.version.id!==form.dataset.version)throw Error('评阅版本已切换，请重新打开。');
+   const same=()=>stamp===navigation&&record?.room.id===r.id&&record.room.version.id===r.version.id;
+   try{
+     if(form.id==='room-house-publish-form'){
+       await api(houseEndpoint(r),{method:'POST',body:JSON.stringify({draftId:d.draftId})});
+       if(!same())return;
+       closeModal();
+       await selectFinalVersion(r.version.id,true);
+       if(!same())return;
+       selected='house-plan';comparison=null;render();toast('已挂载到当前提交版本。');
+     }else{
+       const draft=await houseDraftFromForm(form,r,snapshot.etag,api);
+       if(draft&&same()&&form.isConnected)modal('核对户型设计器',esc(draft.name)+' · V'+r.version.number,draftHouseMarkup(r,draft),true);
+     }
+   }catch(error){
+     const output=form.querySelector('output');
+     if(output)output.textContent=error.message;
+     throw error;
+   }
+   return;
+ }
  if(form.id==='room-ai-selection-form'){
    const current=record,room=current.room;
    form.querySelector('output').textContent='正在读取所选图页…';
@@ -407,6 +431,15 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
          <label>评分（0 至 5）<input type="number" name="score-${id}" min="0" max="5" step="1"></label>
        </fieldset>`).join('')}
    </details><button class="btn primary" type="submit">发布总评</button></form>`)}
+ else if(a==='room-house-setup'){
+   const current=record,r=current?.room;
+   if(!r||r.role!=='owner'||r.trashedAt)return;
+   b.disabled=true;
+   try{
+     const status=await api('/api/ai/status');
+     if(record===current)modal('制作户型设计器','V'+r.version.number+' · 预览确认后共享给本版评阅者。',houseSetupFields(r,selected,pdfPage,status));
+   }finally{b.disabled=false}
+ }
  else if(a==='room-ai-select'){
    const r=record.room;
    modal('选择点评材料',esc(r.title),aiSelectionFields(r,rememberedAiViews(r)));
@@ -484,6 +517,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    if(c.point){const el=document.querySelector('#room-model');if(el)el._restoreCamera=c.point.camera}
    else if(c.drawingPoint){document.querySelector('[data-frozen-drawing]')?.scrollIntoView({block:'center'});}
    else if(c.imagePoint){document.querySelector('#room-image,[data-pdf-sheet]')?.scrollIntoView({block:'center'})}
+   else if(c.source==='house-plan'){document.querySelector('[data-review-house]')?.scrollIntoView({block:'start'})}
    else if(selected==='report'){
      if(c.source.startsWith('option-')||c.source.startsWith('workflow-'))document.getElementById(c.source)?.scrollIntoView({block:'center'});
      else if(c.source.startsWith('report-'))document.querySelectorAll('.room-paragraph')[Number(c.source.slice(7))-1]?.scrollIntoView({block:'center'});

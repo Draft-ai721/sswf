@@ -2,7 +2,7 @@ import {mountPen,mountExtrusion,mountStrokeSelection,mountMassOrbit,mountPlanTou
 import {createPlanUnderlay} from './plan-underlay.js';
 import {edgeFields,mountEdgeEditor} from './edge-editor.js';
 import {mountRequirementEditor,readRequirementForm,requirementFields} from './requirement-editor.js';
-import {draftPreviewMarkup,optionComparison} from './studio-comparison.js';
+import {conceptPreviewMarkup,draftPreviewMarkup,optionComparison} from './studio-comparison.js';
 import {previewStudioActions} from '../shared/studio-preview.js';
 import {draftSaveNotice} from './draft-recovery.js';
 import {retainStudioHistory,studioHistoryMarkup,restoreStudioScroll,searchStudioHistory} from './studio-history.js';
@@ -10,10 +10,22 @@ import {locatedBounds,requirementDescription,requirementIssuesMarkup} from './re
 import {icon} from './data.js';
 import {DESIGN_STAGES,workflowOf} from '../shared/design-workflow.js';
 import {planOf,planMetrics,planIssues,planSvg,axonSvg,round,areaOf} from '../shared/space-planning.js';
-import {mountMassSculpt,mountMassSection} from './mass-editor.js';
+import {isAnalysisSkill,studioSkillMarkup} from './studio-skills.js';
+import {AUDIT_SKILL,COMPARE_SKILL,CONCEPT_SKILL,TRACE_SKILL} from '../shared/studio-skills.js';
+import {mountMassBase} from './mass-editor.js';
 import {boundsOf,endpointAtLength,footprintOf,isPolygon,MAX_VERTICES,snapPlanPoint} from '../shared/plan-geometry.js';
 import {prepareStudio,studioOption,applyStudioActions,captureDraft,draftKey,DraftHistory,localStudioIntent} from '../shared/studio-actions.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const conceptPrompt='请生成两套可编辑的概念草稿，说明各自的空间组织和主要流线。';
+function requestsConcept(message){
+  return message.split(/[。！？；\n]/).some(clause=>{
+    const alternatives=clause.match(/(?:两|二|2)\s*[个套种版份][^，,]{0,24}(?:布局|方案|草稿)/);
+    if(!alternatives)return false;
+    const request=clause.slice(0,alternatives.index);
+    if(/对比|比较|评阅|点评|检查|不要|不用|无需/.test(request))return false;
+    return /生成|给我|提出|提供|推演|构思|做出|设计出|画出|(?:请|帮我)(?:做|画|设计)/.test(request);
+  });
+}
 const button=(a,label,extra='')=>`<button type="button" data-action="studio-${a}" ${extra}>${label}</button>`;
 export function createStudio({project,projects,api,save,etag,updateProject,replaceState,changed,render,toast,getStatus,isReady,quickCreate,upload,showRun}){
  let drawing=null, pen=false, selectedStroke='', snapping=true, directionAngle=0;
@@ -38,15 +50,16 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
  async function ensure(){if(!isReady())throw Error('请先登录，保存项目并使用 AI。');if(!project()?.workflow?.options.length){updateProject(prepareStudio(project()));activeOption=project().workflow.options[0].id;await save()}return currentOption()}
  async function mutate(actions,label='设计修改',announce=false,onApply){if(applying)throw Error('正在采用预览，请稍等。');const projectId=project().id,captured=selection();return queue=queue.catch(()=>{}).then(async()=>{if(project()?.id!==projectId)throw Error('项目已切换，未执行这项操作。');if(!isReady())throw Error('请先登录，保存项目并使用 AI。');const before=captureDraft(project()),result=applyStudioActions(project(),actions,{optionId:captured.optionId||activeOption,spaceIds:captured.spaceIds});updateProject(result.project);onApply?.();activeOption=result.optionId;if(actions.some(action=>['stroke_to_space','delete_stroke','duplicate_option','add_space','add_polygon'].includes(action.type)))selectedStroke='';selected=result.createdIds.at(-1)||result.changedIds.filter(id=>studioOption(project(),activeOption)?.plan.spaces.some(s=>s.id===id)).at(-1)||'';history().record(before,captureDraft(project()),label);if(!actions.every(action=>action.type==='draw_stroke'))log('notice',result.summary);if(announce)mobile='canvas';if(activeOption!==captured.optionId)location.hash='#/studio/'+projectId+'/'+activeOption;try{await save()}finally{render()}return result})}
  async function step(redo=false){if(busy||applying)return toast('请等待当前 AI 请求结束，再撤销或重做。');const result=history().step(project(),redo);if(!result)return;updateProject(result.project);selected='';selectedStroke='';activeOption=studioOption(project(),activeOption)?.id||'';log('notice',(redo?'重做：':'撤销：')+result.label);try{await save()}finally{render()}}
- let sculpt=false, sculptAxis='face', sculptRange=.8, sculptLayer='', sculptSymmetry=false, lockMode=false, sculptStep=.1, cancelSculpt=()=>false;
- const shapeLocks=new Map();
- const shapeOptions=id=>({layer:sculptLayer,locked:shapeLocks.get(id)||[],mirror:sculptSymmetry,lockMode});
- function page(requested){const p=project();if(!p)return `<div class="studio-no-project"><h1>开始一次新的共创</h1>${button('new-project','新建项目')}</div>`;if(activeProject!==p.id){activeProject=p.id;shapeLocks.clear();sculpt=false;openCanvasHistory.clear();chatScroll=null;historyQuery='';onlyFavorites=false;visibleLayers={underlay:true,ink:true,spaces:true};activeOption='';drawing=null;pen=false;selected='';drawer='';requirementEdit=null;locatedIssue=null;proposed=null;comparison=null;draft='';mobile='canvas';zoom=1;panX=0;panY=0}const w=workflowOf(p),o=studioOption(p,requested||activeOption);activeOption=o?.id||'';if(drawing&&drawing.optionId!==activeOption)drawing=null;const plan=planOf(o),space=plan.spaces.find(s=>s.id===selected);if(!space)selected='';const stroke=plan.strokes?.find(s=>s.id===selectedStroke);if(!stroke)selectedStroke='';const polygon=space&&(isPolygon(space)||Boolean(space.mass));const shown={...plan,underlay:visibleLayers.underlay||drawer==='underlay'?plan.underlay:null,
+ let cancelBaseDrag=()=>false;
+ function page(requested){const p=project();if(!p)return `<div class="studio-no-project"><h1>开始一次新的共创</h1>${button('new-project','新建项目')}</div>`;if(activeProject!==p.id){activeProject=p.id;openCanvasHistory.clear();chatScroll=null;historyQuery='';onlyFavorites=false;visibleLayers={underlay:true,ink:true,spaces:true};activeOption='';drawing=null;pen=false;selected='';drawer='';requirementEdit=null;locatedIssue=null;proposed=null;comparison=null;draft='';mobile='canvas';zoom=1;panX=0;panY=0}const w=workflowOf(p),o=studioOption(p,requested||activeOption);activeOption=o?.id||'';if(drawing&&drawing.optionId!==activeOption)drawing=null;const plan=planOf(o),space=plan.spaces.find(s=>s.id===selected);if(!space)selected='';const stroke=plan.strokes?.find(s=>s.id===selectedStroke);if(!stroke)selectedStroke='';const polygon=space&&(isPolygon(space)||Boolean(space.mass));const shown={...plan,underlay:visibleLayers.underlay||drawer==='underlay'?plan.underlay:null,
    strokes:visibleLayers.ink?plan.strokes:[],spaces:visibleLayers.spaces?plan.spaces:[]};
  const metrics=planMetrics(plan,w.program,w.relationships||[]),status=getStatus(),rows=w.assistantLog||[],label=s=>s.label||w.program.find(p=>p.id===s.programId)?.name||'空间';
- const located=locatedIssue?.optionId===o?.id?planIssues(o?.id||'',metrics).find(issue=>issue.key===locatedIssue?.key)?.spaceIds||[]:[];
- const candidate=currentPreview(), stale=candidate?previewStale(candidate):false;
- return `<div class="studio" data-assistant="${assistantClosed?'closed':'open'}" data-mobile="${mobile}" data-drawer="${drawer? 'open':'closed'}"><header class="studio-header"><a class="studio-brand" href="#/projects" title="返回项目">${icon('cube')}<b>共创</b></a><input class="studio-project-name" id="studio-project-name" aria-label="项目名称" value="${esc(p.name)}" maxlength="100"><span class="save-status"></span><div class="studio-header-actions">${button('toggle-assistant','设计助手','aria-expanded="'+!assistantClosed+'"')}${button('undo',icon('history')+'<span>撤销</span>',history().undoStack.length&&!busy&&!applying?'':'disabled')}${button('redo','↪<span>重做</span>',history().redoStack.length&&!busy&&!applying?'':'disabled')}${button('drawer','材料','data-panel="materials"')}${button('drawer','过程','data-panel="process"')}<button class="studio-share" data-action="studio-drawer" data-panel="share">${icon('chat')}发起讨论</button><a href="${isReady()?'/account':'/login'}">${isReady()?'账号':'登录'}</a></div></header>${draftSaveNotice('studio-conflict')}<div class="studio-mobile-tabs">${button('mobile','画布','data-value="canvas"')}${button('mobile','AI 助手','data-value="chat"')}${button('drawer','材料','data-panel="materials"')}${button('drawer','属性','data-panel="properties"')}</div><div class="studio-body"><aside class="studio-assistant"><div class="studio-assistant-title"><span>${icon('spark')}设计助手</span><small>${busy?'正在理解…':status.configured?'DeepSeek · '+(status.connectionType==='site'?'网站服务':'个人连接'):'可先手动设计'}</small></div><div class="studio-context"><span>${esc(o?.title||'方案 A')}</span><span>${space?'已选：'+esc(label(space)):'点选空间后可直接对它说话'}</span></div>${rows.some(row=>row.role==='user')?'<button type="button" class="studio-first-requirement" data-action="studio-first-requirement">查看首条要求</button>':''}${rows.length?`<div class="studio-history-search"><input type="search" id="studio-history-query" aria-label="搜索对话和画布记录" placeholder="搜索记录" value="${esc(historyQuery)}"><label><input type="checkbox" id="studio-history-favorites" ${onlyFavorites?'checked':''}>收藏</label></div>`:''}<div class="studio-chat-log" id="studio-chat-log"><article class="studio-message assistant"><p>从一个想法开始，或直接在画布上放空间。我可以帮你整理需求、修改当前选择和检查方案。</p><div class="studio-starts">${button('upload','上传任务书')}${button('prompt','说说我的想法','data-text="我想设计一个"')}</div></article>${studioHistoryMarkup(rows,openCanvasHistory)}<p data-history-empty hidden>找不到符合条件的记录。</p>${busy?'<article class="studio-message assistant studio-thinking"><span></span>正在处理，画布仍可手动编辑。</article>':''}</div><div class="studio-chat-bottom"><div class="studio-quick-actions">${button('metrics','检查面积与重叠')}${button('clone','复制方案')}${selected&&!polygon?button('grow','放大10%'):button('add','＋ 空间')}</div>${files().size?`<div class="studio-attachments">${[...files()].map(id=>{const f=p.files.find(f=>f.id===id);return f?`<button data-action="studio-detach" data-id="${id}" title="从本次对话移除">${esc(f.name)} ×</button>`:''}).join('')}</div>`:''}<form id="studio-chat-form"><label class="sr-only" for="studio-chat-input">向设计助手提出需求</label><textarea id="studio-chat-input" name="message" rows="2" maxlength="2000" placeholder="例如：加一个20㎡交流区，或把选中的空间放大">${esc(draft)}</textarea><div><button type="button" data-action="studio-upload" title="添加材料">${icon('plus')}</button><small>${busy?'请求处理中，请稍候':uploading?'正在读取材料…':'修改先预览，确认后采用'}</small><button type="submit" aria-label="发送" ${busy||uploading||applying?'disabled':''}>${icon('arrow')}</button></div></form><details class="studio-send-scope"><summary>本次使用什么信息？</summary><p>当前项目的课程、阶段记录与当前选择；附件最多使用已关联的 3 份材料（当前 ${files().size} 份）。模型请求计入网站额度，拖动、复制和检查不消耗 AI 次数。</p></details></div></aside><main class="studio-work"><div class="studio-work-top"><div class="studio-option-tabs">${w.options.length?w.options.map(option=>`<a href="#/studio/${p.id}/${option.id}" class="${option.id===o?.id?'active':''}">${esc(option.title)}</a>`).join(''):'<span>方案 A · 随时开始</span>'}${button('clone','＋ 副本')}</div><div class="studio-view-tools">${button('view','平面','data-view="plan" aria-pressed="'+(view==='plan')+'"')}${button('view','体块','data-view="axon" aria-pressed="'+(view==='axon')+'"')}${view==='plan'?button('zoom-out','−','aria-label="缩小画布"')+button('zoom-in','＋','aria-label="放大画布"')+button('fit','全图'):button('mass-reset','复位视角')+button('mass-sculpt',sculpt?'退出捏形':'自由捏形','aria-pressed="'+sculpt+'"')}${w.options.length>=2?button('compare','方案对照'):''}${button('drawer','视角','data-panel="viewpoints"')}${button('drawer','图层','data-panel="layers"')}${button('drawer','⋯','data-panel="more"')}</div></div>${view==='axon'&&sculpt?`<div class="studio-sculpt-tools"><label>方向<select id="studio-sculpt-axis">${[['face','沿表面'],['x','沿 X'],['y','沿 Y'],['z','沿高度']].map(([v,label])=>`<option value="${v}" ${v===sculptAxis?'selected':''}>${label}</option>`).join('')}</select></label><label>影响范围<input id="studio-sculpt-range" type="range" min=".35" max="1.4" step=".05" value="${sculptRange}"></label><details class="studio-sculpt-more" ${sculptLayer!==''||lockMode||sculptSymmetry?'open':''}><summary>控制点与对称</summary><label>截面层<select id="studio-sculpt-layer">${[['','表面拖动'],['0','底部'],['1','下部'],['2','上部'],['3','顶部']].map(([v,name])=>`<option value="${v}" ${v===sculptLayer?'selected':''}>${name}</option>`).join('')}</select></label><label><input id="studio-sculpt-mirror" type="checkbox" ${sculptSymmetry?'checked':''}>关于 X 中线对称</label><label><input id="studio-sculpt-lock" type="checkbox" ${lockMode?'checked':''}>选点固定</label><label>方向键步长 / m<input id="studio-sculpt-step" type="number" min=".01" max="1" step=".01" value="${sculptStep}"></label></details>${space?`<details class="studio-sculpt-section" data-sculpt-section><summary>查看剖面</summary><label>方向<select data-sculpt-section-axis><option value="x">横剖</option><option value="y">纵剖</option></select></label><label>位置<input data-sculpt-section-position type="range" min="1" max="99" value="50"></label><div data-sculpt-section-view></div></details>`:''}<span id="studio-sculpt-status" role="status">拖动屋面或侧墙 · 底边可随形变</span>${space?.mass?button('mass-clear','重置曲面'):''}</div>`:''}${candidate?draftPreviewMarkup({...candidate,stale,busy:busy||applying}):''}<div class="studio-canvas ${highlight?'studio-highlight':''} ${drawing||pen?'studio-drawing':''}" id="studio-canvas">${view==='plan'?planSvg(shown,w.program,{interactive:true,resizable:true,selected,located,changes:candidate&&!stale?candidate.preview.changes:[],selectedStroke:pen||drawing?'':selectedStroke,scope:'studio-'+p.id,relationships:w.relationships||[]}):axonSvg(shown,w.program,{interactive:true,selected,camera:massCamera(),sculpt,...shapeOptions(selected)})}${!plan.spaces.length&&!plan.strokes?.length&&!plan.underlay&&!drawing&&!pen?`<div class="studio-canvas-welcome"><h1>空白画布</h1><p>不必先填表。放一个空间、导入材料，<br>或让设计助手帮你起步。</p><div>${button('add','＋ 放一个空间','class="btn primary"')}${button('upload','导入材料')}</div></div>`:''}</div><div class="studio-metric-bar"><span><b>${metrics.area}</b>㎡ 已布置</span><span><b>${metrics.placed}</b> 个空间</span>${w.site.targetArea?`<span>目标 ${w.site.targetArea}㎡</span>`:''}<button data-action="studio-drawer" data-panel="requirements" class="${metrics.overlaps.length||metrics.outside.length?'warning':''}">${metrics.overlaps.length} 组重叠 · ${metrics.outside.length} 个越界 · 需求与指标</button></div><div class="studio-bottom-tools">${button('drawer','底图','data-panel="underlay"')}${button('select','选择')}${button('pen','自由画笔','aria-pressed="'+pen+'"')}${button('draw-polygon','绘制多边形','aria-pressed="'+!!drawing+'"')}${view==='plan'?button('snap','吸附 '+(snapping?'开':'关'),'aria-pressed="'+snapping+'" title="按住 Alt 临时关闭吸附"'):''}${button('add','＋ 空间')}${button('upload','导入')}</div>${pen&&plan.strokes?.length?button('stroke-space','将上一笔闭合为空间','class="studio-stroke-convert"'):''}${stroke&&!pen&&!drawing&&view==='plan'?`<div class="studio-object-tools studio-stroke-tools"><span>已选手绘线</span>${button('selected-stroke-space','闭合为空间')}${button('stroke-delete','删除笔迹')}</div>`:''}${drawing?drawingTools():''}${space&&!drawing&&!pen?`<div class="studio-object-tools"><label>名称<input id="studio-space-name" value="${esc(label(space))}" maxlength="80"></label>${view==='axon'?`<label>高度 / m<input id="studio-space-height" type="number" min="1" max="30" step="0.01" value="${space.height}"></label>`:`<label>面积 / ㎡<input id="studio-space-area" type="number" min="0.25" max="1000000" step="0.01" value="${round(areaOf(space))}" ${polygon?'readonly':''}></label>`}<span class="studio-space-target">${spaceMetricsLabel(space,w.program)}</span>${!polygon?`<label>宽 / m<input id="studio-space-width" type="number" min=".5" max="1000" step=".01" value="${round(space.width)}"></label><label>深 / m<input id="studio-space-depth" type="number" min=".5" max="1000" step=".01" value="${round(space.depth)}"></label>`:''}${button('duplicate','复制')}${polygon?'':button('rotate','旋转90°')}${button('remove','删除')}${button('drawer','精确属性','data-panel="properties"')}</div>`:''}<p class="studio-canvas-help">${view==='axon'?'空白处拖动旋转 · 右键拖动平移 · 滚轮缩放 · 常规模式拖顶面调高度':pen?'按住并移动绘制一笔，松开保存 · Esc 返回选择':drawing?'点选顶点，点击起点或“闭合轮廓”完成。Esc 取消。':space?.mass?'弯曲底边可在体块视图修改 · 可移动整个空间':polygon?'拖动顶点修改轮廓 · 拖动空间移动 · Ctrl/Cmd+Z 撤销':stroke?'拖动笔迹移动 · 方向键微调 · Delete 删除 · 闭合为空间可拉伸':'空白处拖动平移 · 点选笔迹或空间 · Ctrl/Cmd+Z 撤销'}</p></main>${drawer?`<aside class="studio-drawer"><div class="studio-drawer-title"><h2>${{requirements:'需求与指标',viewpoints:'已存视角',layers:'图层',underlay:'描图底图',materials:'项目材料',process:'设计过程',discussion:'围绕作品讨论',properties:'选中对象',share:'保存并邀请',more:'项目工具'}[drawer]||'工具'}</h2>${button('close-drawer','×','aria-label="关闭侧栏"')}</div>${drawerBody(p,w,o,space,metrics,label)}</aside>`:''}</div><input type="file" id="studio-file-input" accept=".skp,.pdf,.png,.jpg,.jpeg" hidden>${comparison?comparisonPanel(w):''}</div>`}
+ const located=locatedIssue?.optionId===o?.id?(locatedIssue?.spaceIds||planIssues(o?.id||'',metrics).find(issue=>issue.key===locatedIssue?.key)?.spaceIds||[]):[];
+ const candidate=currentPreview(), stale=candidate?candidate.historic||previewStale(candidate):false;
+ return `<div class="studio" data-assistant="${assistantClosed?'closed':'open'}" data-mobile="${mobile}" data-drawer="${drawer? 'open':'closed'}"><header class="studio-header"><a class="studio-brand" href="#/projects" title="返回项目">${icon('cube')}<b>共创</b></a><input class="studio-project-name" id="studio-project-name" aria-label="项目名称" value="${esc(p.name)}" maxlength="100"><span class="save-status"></span><div class="studio-header-actions">${button('toggle-assistant','设计助手','aria-expanded="'+!assistantClosed+'"')}${button('undo',icon('history')+'<span>撤销</span>',history().undoStack.length&&!busy&&!applying?'':'disabled')}${button('redo','↪<span>重做</span>',history().redoStack.length&&!busy&&!applying?'':'disabled')}${button('drawer','材料','data-panel="materials"')}${button('drawer','过程','data-panel="process"')}<button class="studio-share" data-action="studio-drawer" data-panel="share">${icon('chat')}发起讨论</button><a href="${isReady()?'/account':'/login'}">${isReady()?'账号':'登录'}</a></div></header>${draftSaveNotice('studio-conflict')}<div class="studio-mobile-tabs">${button('mobile','画布','data-value="canvas"')}${button('mobile','AI 助手','data-value="chat"')}${button('drawer','材料','data-panel="materials"')}${button('drawer','属性','data-panel="properties"')}</div><div class="studio-body"><aside class="studio-assistant"><div class="studio-assistant-title"><span>${icon('spark')}设计助手</span><small>${busy?'正在理解…':status.configured?'DeepSeek · '+(status.connectionType==='site'?'网站服务':'个人连接'):'可先手动设计'}</small></div><div class="studio-context"><span>${esc(o?.title||'方案 A')}</span><span>${space?'已选：'+esc(label(space)):'点选空间后可直接对它说话'}</span></div>${rows.some(row=>row.role==='user')?'<button type="button" class="studio-first-requirement" data-action="studio-first-requirement">查看首条要求</button>':''}${rows.length?`<div class="studio-history-search"><input type="search" id="studio-history-query" aria-label="搜索对话和画布记录" placeholder="搜索记录" value="${esc(historyQuery)}"><label><input type="checkbox" id="studio-history-favorites" ${onlyFavorites?'checked':''}>收藏</label></div>`:''}<div class="studio-chat-log" id="studio-chat-log"><article class="studio-message assistant"><p>从一个想法开始，或直接在画布上放空间。我可以帮你整理需求、修改当前选择和检查方案。</p><div class="studio-starts">${button('upload','上传任务书')}${button('prompt','说说我的想法','data-text="我想设计一个"')}</div></article>${studioHistoryMarkup(rows,openCanvasHistory)}<p data-history-empty hidden>找不到符合条件的记录。</p>${busy?'<article class="studio-message assistant studio-thinking"><span></span>正在处理，画布仍可手动编辑。</article>':''}</div><div class="studio-chat-bottom"><div class="studio-quick-actions">${button('metrics','检查面积与重叠')}${button('concept-prompt','生成两套草稿')}<details class="studio-skill-menu"><summary>建筑技能</summary>
+  <div>${button('trace-skill','底图转体块')}${button('audit-skill','检查草稿')}${button('compare','AI 方案对照')}</div></details>${button('clone','复制方案')}${selected&&!polygon?button('grow','放大10%'):button('add','＋ 空间')}</div>${files().size?`<div class="studio-attachments">${[...files()].map(id=>{const f=p.files.find(f=>f.id===id);return f?`<button data-action="studio-detach" data-id="${id}" title="从本次对话移除">${esc(f.name)} ×</button>`:''}).join('')}</div>`:''}<form id="studio-chat-form"><label class="sr-only" for="studio-chat-input">向设计助手提出需求</label><textarea id="studio-chat-input" name="message" rows="2" maxlength="2000" placeholder="例如：加一个20㎡交流区，或把选中的空间放大">${esc(draft)}</textarea><div><button type="button" data-action="studio-upload" title="添加材料">${icon('plus')}</button><small>${busy?'请求处理中，请稍候':uploading?'正在读取材料…':'修改先预览，确认后采用'}</small><button type="submit" aria-label="发送" ${busy||uploading||applying?'disabled':''}>${icon('arrow')}</button></div></form><details class="studio-send-scope"><summary>本次使用什么信息？</summary><p>当前项目的课程、阶段记录与当前选择；附件最多使用已关联的 3 份材料（当前 ${files().size} 份）。模型请求计入网站额度，拖动、复制和检查不消耗 AI 次数。</p></details></div></aside><main class="studio-work"><div class="studio-work-top"><div class="studio-option-tabs">${w.options.length?w.options.map(option=>`<a href="#/studio/${p.id}/${option.id}" class="${option.id===o?.id?'active':''}">${esc(option.title)}</a>`).join(''):'<span>方案 A · 随时开始</span>'}${button('clone','＋ 副本')}</div><div class="studio-view-tools">${button('view','平面','data-view="plan" aria-pressed="'+(view==='plan')+'"')}${button('view','体块','data-view="axon" aria-pressed="'+(view==='axon')+'"')}${view==='plan'?button('zoom-out','−','aria-label="缩小画布"')+button('zoom-in','＋','aria-label="放大画布"')+button('fit','全图'):button('mass-reset','复位视角')}${w.options.length>=2?button('compare','方案对照'):''}${button('drawer','视角','data-panel="viewpoints"')}${button('drawer','图层','data-panel="layers"')}${button('drawer','⋯','data-panel="more"')}</div></div>${candidate&&!candidate.choices&&!candidate.report?draftPreviewMarkup({...candidate,stale,busy:busy||applying}):''}<div class="studio-canvas ${highlight?'studio-highlight':''} ${drawing||pen?'studio-drawing':''}" id="studio-canvas">${view==='plan'?planSvg(shown,w.program,{interactive:true,resizable:true,selected,located,changes:!stale?candidate?.preview?.changes||[]:[],selectedStroke:pen||drawing?'':selectedStroke,scope:'studio-'+p.id,relationships:w.relationships||[]}):axonSvg(shown,w.program,{interactive:true,selected,camera:massCamera(),editBase:true})}${!plan.spaces.length&&!plan.strokes?.length&&!plan.underlay&&!drawing&&!pen?`<div class="studio-canvas-welcome"><h1>空白画布</h1><p>不必先填表。放一个空间、导入材料，<br>或让设计助手帮你起步。</p><div>${button('add','＋ 放一个空间','class="btn primary"')}${button('upload','导入材料')}</div></div>`:''}</div><div class="studio-metric-bar"><span><b>${metrics.area}</b>㎡ 已布置</span><span><b>${metrics.placed}</b> 个空间</span>${w.site.targetArea?`<span>目标 ${w.site.targetArea}㎡</span>`:''}<button data-action="studio-drawer" data-panel="requirements" class="${metrics.overlaps.length||metrics.outside.length?'warning':''}">${metrics.overlaps.length} 组重叠 · ${metrics.outside.length} 个越界 · 需求与指标</button></div><div class="studio-bottom-tools">${button('drawer','底图','data-panel="underlay"')}${button('select','选择')}${button('pen','自由画笔','aria-pressed="'+pen+'"')}${button('draw-polygon','绘制多边形','aria-pressed="'+!!drawing+'"')}${view==='plan'?button('snap','吸附 '+(snapping?'开':'关'),'aria-pressed="'+snapping+'" title="按住 Alt 临时关闭吸附"'):''}${button('add','＋ 空间')}${button('upload','导入')}</div>${pen&&plan.strokes?.length?button('stroke-space','将上一笔闭合为空间','class="studio-stroke-convert"'):''}${stroke&&!pen&&!drawing&&view==='plan'?`<div class="studio-object-tools studio-stroke-tools"><span>已选手绘线</span>${button('selected-stroke-space','闭合为空间')}${button('stroke-delete','删除笔迹')}</div>`:''}${drawing?drawingTools():''}${space&&!drawing&&!pen?`<div class="studio-object-tools"><label>名称<input id="studio-space-name" value="${esc(label(space))}" maxlength="80"></label>${view==='axon'?`<label>高度 / m<input id="studio-space-height" type="number" min="1" max="30" step="0.01" value="${space.height}"></label>${space.mass?button('mass-clear','改为直墙','title="恢复原始底面和直墙，可撤销"'):''}`:`<label>面积 / ㎡<input id="studio-space-area" type="number" min="0.25" max="1000000" step="0.01" value="${round(areaOf(space))}" ${polygon?'readonly':''}></label>`}<span class="studio-space-target">${spaceMetricsLabel(space,w.program)}</span>${!polygon?`<label>宽 / m<input id="studio-space-width" type="number" min=".5" max="1000" step=".01" value="${round(space.width)}"></label><label>深 / m<input id="studio-space-depth" type="number" min=".5" max="1000" step=".01" value="${round(space.depth)}"></label>`:''}${button('duplicate','复制')}${polygon?'':button('rotate','旋转90°')}${button('remove','删除')}${button('drawer','精确属性','data-panel="properties"')}</div>`:''}<p class="studio-canvas-help" ${view==='axon'?'data-mass-help role="status"':''}>${view==='axon'?(space?.mass?'旧版曲面 · 改为直墙后可拖动底面角点':space?'拖动底面角点改轮廓 · 拖动顶面调高度 · 拖空白处转视角':'选中体块即可拖动底面角点 · 拖空白处转视角 · 滚轮缩放'):pen?'按住并移动绘制一笔，松开保存 · Esc 返回选择':drawing?'点选顶点，点击起点或“闭合轮廓”完成。Esc 取消。':space?.mass?'旧版曲面可整体移动，底面在体块视图编辑':polygon?'拖动顶点修改轮廓 · 拖动空间移动 · Ctrl/Cmd+Z 撤销':stroke?'拖动笔迹移动 · 方向键微调 · Delete 删除 · 闭合为空间可拉伸':'空白处拖动平移 · 点选笔迹或空间 · Ctrl/Cmd+Z 撤销'}</p></main>${drawer?`<aside class="studio-drawer"><div class="studio-drawer-title"><h2>${{requirements:'需求与指标',viewpoints:'已存视角',layers:'图层',underlay:'描图底图',materials:'项目材料',process:'设计过程',discussion:'围绕作品讨论',properties:'选中对象',share:'保存并邀请',more:'项目工具'}[drawer]||'工具'}</h2>${button('close-drawer','×','aria-label="关闭侧栏"')}</div>${drawerBody(p,w,o,space,metrics,label)}</aside>`:''}</div><input type="file" id="studio-file-input" accept=".skp,.pdf,.png,.jpg,.jpeg" hidden>${comparison?comparisonPanel(w):''}${candidate?.report||candidate?.run?.output.trace?
+   studioSkillMarkup({...candidate,stale,busy:busy||applying},w):candidate?.choices?
+   conceptPreviewMarkup({...candidate,stale,busy:busy||applying}):''}</div>`}
  function spaceMetricsLabel(space,program){
    const target=program.find(row=>row.id===space.programId)?.area;
    const area=round(areaOf(space));
@@ -88,14 +101,18 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
    const issue=planIssues(o.id,planMetrics(o.plan,p.workflow.program,p.workflow.relationships)).find(item=>item.key===key);
    if(!issue)return;
    locatedIssue={optionId:o.id,key};
+   focusPlan(o,issue.spaceIds);
+   if(!issue.spaceIds.length&&issue.programId)document.getElementById('requirement-'+issue.programId)?.scrollIntoView({block:'nearest'});
+ }
+ function focusPlan(o,spaceIds){
    view='plan';pen=false;drawing=null;selectedStroke='';mobile='canvas';
-   const box=locatedBounds(o.plan,issue.spaceIds);
+   visibleLayers.spaces=true;
+   const box=locatedBounds(o.plan,spaceIds);
    if(box){
      zoom=Math.max(.2,Math.min(6,(o.plan.width+3.6)/(box.width+4),(o.plan.depth+3.6)/(box.depth+4)));
      panX=box.x+box.width/2-o.plan.width/2;panY=box.y+box.depth/2-o.plan.depth/2;
    }
    render();
-   if(!box&&issue.programId)document.getElementById('requirement-'+issue.programId)?.scrollIntoView({block:'nearest'});
  }
  function viewpointPanel(){
    const option=currentOption();
@@ -108,7 +125,7 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
  function openComparison(){
    const options=project()?.workflow?.options||[];
    const left=currentOption(),right=options.find(item=>item.id!==left?.id);
-   if(!left||!right)return;
+   if(!left||!right)return toast('先准备两个方案，再打开对照。');
    comparison={left:left.id,right:right.id,mode:view,camera:{...massCamera()},focused:-1};
    render();
    document.querySelector('[data-action="studio-close-compare"]')?.focus();
@@ -125,6 +142,7 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
      <label>右侧<select id="studio-compare-right">${choices(b.id,a.id)}</select></label>
      ${button('compare-view','平面','data-value="plan" aria-pressed="'+(comparison.mode==='plan')+'"')}
      ${button('compare-view','体块','data-value="axon" aria-pressed="'+(comparison.mode==='axon')+'"')}
+     ${button('compare-skill','请 AI 分析这两案',busy||applying?'disabled':'')}
      ${button('close-compare','关闭')}</div>
      ${optionComparison(a,b,w.program,w.relationships,{...comparison,interactive:true})}
      <form id="studio-compare-choice">
@@ -267,7 +285,7 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
    if(e.isComposing||(e.key!=='Escape'&&e.target.matches('input,textarea,select')))return;
    try{
      if(e.key==='Escape'){
-       if(cancelSculpt())return;
+       if(cancelBaseDrag())return;
        if(comparison){comparison=null;render();return}
        if(proposed&&!applying){proposed=null;render();return}
        const interrupted=drag;drag=null;
@@ -314,28 +332,19 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
  document.addEventListener('keydown',key);
  const massCanvas=canvas?.querySelector('svg');
  const guarded=task=>task.catch(error=>{toast(error.message);render()});
+ cancelBaseDrag=()=>false;
  if(view==='axon'&&massCanvas){
    const plan=planOf(currentOption()),program=project().workflow?.program||[],camera=massCamera();
-   mountMassOrbit(massCanvas,plan,program,camera,()=>selected,render,sculpt,()=>shapeOptions(selected));
-   cancelSculpt=()=>false;
-   if(sculpt){
-     document.querySelector('#studio-sculpt-axis').onchange=e=>sculptAxis=e.target.value;
-     document.querySelector('#studio-sculpt-range').oninput=e=>sculptRange=Number(e.target.value);
-     document.querySelector('#studio-sculpt-step').onchange=e=>sculptStep=Number(e.target.value)||.1;
-     document.querySelector('#studio-sculpt-mirror').onchange=e=>sculptSymmetry=e.target.checked;
-     document.querySelector('#studio-sculpt-lock').onchange=e=>lockMode=e.target.checked;
-     document.querySelector('#studio-sculpt-layer').onchange=e=>{sculptLayer=e.target.value;render()};
-     mountMassSection(document.querySelector('[data-sculpt-section]'),plan.spaces.find(row=>row.id===selected));
-     cancelSculpt=mountMassSculpt(massCanvas,plan,program,camera,{
-       select:id=>{selected=id;selectedStroke=''},render,settings:shapeOptions,
-       toggleLock:(id,index)=>{
-         const old=shapeLocks.get(id)||[];
-         shapeLocks.set(id,old.includes(index)?old.filter(value=>value!==index):[...old,index]);
-       },
-       commit:(space,mass)=>guarded(mutate([{type:'shape_mass',targetId:space.id,expected:draftKey(space),mass}],'自由捏形'))
-     });
-   }else mountExtrusion(massCanvas,planOf(currentOption()),project().workflow?.program||[],{
-     select:id=>{selected=id;selectedStroke=''},render,camera:massCamera(),
+   const select=id=>{selected=id;selectedStroke=''};
+   mountMassOrbit(massCanvas,plan,program,camera,{selection:()=>selected,select,render});
+   cancelBaseDrag=mountMassBase(massCanvas,plan,program,camera,{
+     render,status:canvas.parentElement.querySelector('[data-mass-help]'),
+     commit:(space,vertexIndex,point)=>guarded(mutate([
+       {type:'move_base_vertex',targetId:space.id,expected:draftKey(space),vertexIndex,point}
+     ],'拖动底面角点'))
+   });
+   mountExtrusion(massCanvas,plan,program,{
+     select,render,camera,
      commit:(id,height)=>guarded(mutate([{type:'update_space',targetId:id,height}],'拉伸体块'))
    });
  }
@@ -456,7 +465,20 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
  async function createPreview(entry,mode){
    if(project()?.id!==entry.projectId||previewStale(entry))throw Error('工作稿已变化，请基于当前方案重新发起建议。');
    let result;
-   if(entry.run){
+   const skill=entry.run?.assistantSkill;
+   if(isAnalysisSkill(skill)){
+     result=await api('/api/ai/runs/'+entry.run.id+'/preview',{
+       method:'POST',headers:{'If-Match':etag()},body:JSON.stringify({optionId:entry.context.optionId})
+     });
+     mode='plan';
+   }else if(skill===CONCEPT_SKILL||skill===TRACE_SKILL){
+     const headers={'If-Match':etag()};
+     const choices=await Promise.all((skill===CONCEPT_SKILL?[0,1]:[0]).map(variant=>api('/api/ai/runs/'+entry.run.id+'/preview',{
+       method:'POST',headers,body:JSON.stringify({optionId:entry.context.optionId,variant})
+     })));
+     result={choices};
+     mode='plan';
+   }else if(entry.run){
      result=await api('/api/ai/runs/'+entry.run.id+'/preview',{method:'POST',headers:{'If-Match':etag()},
        body:JSON.stringify({optionId:entry.context.optionId,mode})});
    }else{
@@ -478,15 +500,17 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
    finally{busy=false;render()}
  }
  async function openRunPreview(run){
-   if(!run.output?.actions?.length||busy||applying)return;
+   if((!run.output?.actions?.length&&!run.output?.alternatives?.length&&!run.output?.trace&&!isAnalysisSkill(run.assistantSkill))||busy||applying)return;
    const entry={run,projectId:run.projectId,context:run.assistantSelection,base:projectKey()};
    busy=true;render();
    try{await save();await createPreview(entry,'current')}
    finally{busy=false;render()}
  }
- async function applyPreview(){
+ async function applyPreview(variant){
    const entry=currentPreview();
    if(!entry||busy||applying)return;
+   const proposalId=entry.choices?entry.choices[variant]?.proposalId:entry.proposalId;
+   if(entry.choices&&!proposalId)return;
    applying=true;render();
    try{
      await queue.catch(()=>{});
@@ -495,7 +519,7 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
      let receipt;
      if(entry.run){
        const applied=await api('/api/ai/runs/'+entry.run.id+'/apply',{method:'POST',headers:{'If-Match':etag()},
-         body:JSON.stringify({proposalId:entry.proposalId})});
+         body:JSON.stringify({proposalId})});
        replaceState(applied.state,applied.etag);
        receipt=applied.assistantResult;
      }else{
@@ -507,19 +531,37 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
      proposed=null;
      if(project()?.id!==entry.projectId)return;
      activeOption=receipt.optionId;
+     if(entry.run?.assistantSkill===TRACE_SKILL)view='axon';
      selected=receipt.createdIds.at(-1)||receipt.changedIds.filter(id=>currentOption()?.plan.spaces.some(s=>s.id===id)).at(-1)||'';
      if(activeOption!==entry.context.optionId)location.hash='#/studio/'+entry.projectId+'/'+activeOption;
-     history().record(before,captureDraft(project()),entry.run?'AI 设计修改':'对话操作');
+     history().record(before,captureDraft(project()),entry.run?.assistantSkill===TRACE_SKILL?'生成图纸体块':entry.choices?'保存概念草稿':entry.run?'AI 设计修改':'对话操作');
      log('notice',receipt.summary,entry.run?.id,entry.run?'model':'local');
      await save();
    }finally{applying=false;render()}
  }
- async function send(message){
+ async function send(message,requestedSkill,requestedOptions){
    if(!message.trim()||busy||uploading||applying)return;
    await ensure();
    const projectId=project().id,context=selection(),base=projectKey();
    proposed=null;draft='';log('user',message);
-   const intent=localStudioIntent(message,project(),context);
+   const skill=requestedSkill||(requestsConcept(message)?CONCEPT_SKILL:
+     /(?:转成|变成|变为|生成|转换为?|建成).{0,6}体块/.test(message)&&/底图|图纸|PDF|手绘|平面图/i.test(message)?TRACE_SKILL:
+     /(?:检查|核对).{0,16}(?:草稿|共边|共用墙|墙体|面积和空间关系)/.test(message)?AUDIT_SKILL:
+     /(?:比较|对照|对比).{0,12}(?:两套|两个|这两).{0,8}(?:方案|草稿|布局)|(?:两个|两套)(?:方案|草稿|布局).{0,10}(?:哪个|怎么选)/.test(message)?COMPARE_SKILL:undefined);
+   const options=project().workflow.options;
+   const comparisonIds=skill===COMPARE_SKILL
+     ? requestedOptions||[context.optionId,options.find(option=>option.id!==context.optionId&&option.plan.spaces.length)?.id]
+     : undefined;
+   if(skill===COMPARE_SKILL&&!comparisonIds.every(Boolean)){
+     log('assistant','请先准备两套各有空间的方案，再发起对照。');
+     await save();render();return;
+   }
+   if(skill===TRACE_SKILL&&!currentOption()?.plan?.underlay){
+     drawer='underlay';view='plan';mobile='canvas';
+     log('assistant','先在「底图」中选择图片或 PDF 页，设置底图后再转体块。');
+     await save();render();return;
+   }
+   const intent=skill?null:localStudioIntent(message,project(),context);
    if(intent?.command==='undo')return step();
    if(intent?.command==='redo')return step(true);
    if(intent?.command==='metrics')return metricsReply();
@@ -536,12 +578,12 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
        .slice(-7,-1).map(m=>({role:m.role,text:m.text.slice(0,2000)}));
      const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':etag()},
        body:JSON.stringify({projectId,requestId:crypto.randomUUID(),kind:'assistant',assistantInput:message,
-         assistantSelection:context,assistantMessages:messages,fileIds:[...files()].filter(id=>p.files.some(f=>f.id===id)).slice(0,3),views:[]})});
+         assistantSelection:context,assistantMessages:messages,assistantSkill:skill,assistantCompareOptionIds:comparisonIds,fileIds:[...files()].filter(id=>p.files.some(f=>f.id===id)).slice(0,3),views:[]})});
      runId=run.id;
      if(run.status!=='succeeded')throw Error('任务尚未完成，请查看生成记录。');
      if(project()?.id!==projectId)return;
-     if(run.output.actions.length){await save();await createPreview({run,projectId,context,base},'current')}
-     const reply=[run.output.message,...run.output.questions].filter(Boolean).join('\n');
+     if(run.output.actions?.length||run.output.alternatives?.length||run.output.trace||isAnalysisSkill(skill)){await save();await createPreview({run,projectId,context,base},'current')}
+     const reply=[run.output.message,...(run.output.checks||[]),...run.output.questions].filter(Boolean).join('\n');
      if(reply)log('assistant',reply,runId,'model');
      await save();
    }catch(error){
@@ -559,6 +601,41 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
    if(!entry.favorite&&rows.filter(row=>row.favorite).length>=20)return toast('已收藏 20 条要求，请先取消一条收藏。');
    entry.favorite=!entry.favorite;changed();await save();render();return;
  }
+ if(a==='studio-concept-prompt'){
+   if(busy||applying)return;
+   draft=requestsConcept(draft)?draft:[conceptPrompt,draft].filter(Boolean).join('\n');
+   draft=draft.slice(0,2000);
+   render();
+   document.querySelector('#studio-chat-input')?.focus();
+   return;
+ }
+ if(a==='studio-concept-view'){
+   if((proposed?.choices||proposed?.report)&&['plan','axon'].includes(b.dataset.value)){proposed.mode=b.dataset.value;render()}
+   return;
+ }
+ if(a==='studio-accept-concept'){await applyPreview(Number(b.dataset.value));return}
+ if(a==='studio-trace-skill'){await send('把当前底图转成可编辑体块，先核对轮廓。',TRACE_SKILL);return}
+ if(a==='studio-audit-skill'){await send('检查当前草稿的面积、重叠和空间关系。',AUDIT_SKILL);return}
+ if(a==='studio-compare-skill'){
+   if(!comparison||busy||applying)return;
+   const options=[comparison.left,comparison.right];
+   comparison=null;
+   await send('结合本次材料对照这两个方案，说明功能与流线的取舍。',COMPARE_SKILL,options);
+   return;
+ }
+ if(a==='studio-skill-locate'){
+   const entry=currentPreview();
+   if(!entry?.report||entry.historic||previewStale(entry))return;
+   const group=entry.run.skillEvidence.find(item=>item.evidence.some(row=>row.id===b.dataset.id));
+   const row=group?.evidence.find(item=>item.id===b.dataset.id);
+   const option=project().workflow.options.find(item=>item.id===group?.optionId);
+   if(!option||!row?.spaceIds.length)return;
+   proposed=null;
+   locatedIssue={optionId:option.id,spaceIds:row.spaceIds};
+   if(activeOption!==option.id)location.hash='#/studio/'+project().id+'/'+option.id;
+   focusPlan(option,row.spaceIds);
+   return;
+ }
  if(a==='studio-first-requirement'){
    if(historyQuery||onlyFavorites){historyQuery='';onlyFavorites=false;render()}const prompt=document.querySelector('[data-first-requirement]');prompt?.focus({preventScroll:true});prompt?.scrollIntoView({block:'nearest'});return}if(await underlay.action(a))return;underlay.cancel();if(a==='studio-drawer'&&b.dataset.panel==='underlay'){view='plan';pen=false;drawing=null;}if(a==='studio-accept-preview'){await applyPreview();return}
  if(a==='studio-discard-preview'){if(!applying&&!busy){proposed=null;render()}return}
@@ -571,10 +648,9 @@ export function createStudio({project,projects,api,save,etag,updateProject,repla
  if(a==='studio-edit-requirement'){drawer='requirements';requirementEdit=b.dataset.id||'';requirementSource=b.dataset.file||'';render();return}
  if(a==='studio-cancel-requirement'){requirementEdit=null;render();return}
  if(a==='studio-place-requirement'){await mutate([{type:'place_requirement',programId:b.dataset.id}],'按需求放置空间');return}
- if(a==='studio-mass-sculpt'){sculpt=!sculpt;render();return}
  if(a==='studio-mass-clear'){
    const space=currentOption()?.plan.spaces.find(row=>row.id===selected);
-   if(space?.mass)await mutate([{type:'shape_mass',targetId:space.id,expected:draftKey(space),mass:null}],'重置曲面');
+   if(space?.mass)await mutate([{type:'shape_mass',targetId:space.id,expected:draftKey(space),mass:null}],'改为直墙');
    return;
  }
  if(a==='studio-open-viewpoint'){openViewpoint(b.dataset.id);return}if(a==='studio-remove-viewpoint'){await mutate([{type:'remove_viewpoint',targetId:b.dataset.id}],'移除视角');return}if(a==='studio-snap'){snapping=!snapping;render();return}if(a==='studio-mass-reset'){Object.assign(massCamera(),{yaw:Math.PI/4,pitch:Math.PI/6,zoom:1,panX:0,panY:0});render();return}if(a==='studio-toggle-assistant'){assistantClosed=!assistantClosed;render();return}if(a==='studio-save'){await save();toast('已保存至云端。');return}if(a==='studio-new-project'){await quickCreate();return}if(a==='studio-upload'){document.querySelector('#studio-file-input').click();return}if(a==='studio-drawer'){drawer=drawer===b.dataset.panel?'':b.dataset.panel;render();return}if(a==='studio-close-drawer'){drawer='';render();return}if(a==='studio-mobile'){mobile=b.dataset.value;render();return}if(a==='studio-prompt'){draft=b.dataset.text||'';mobile='chat';render();document.querySelector('#studio-chat-input')?.focus();return}if(a==='studio-detach'){files().delete(b.dataset.id);render();return}if(a==='studio-open-file'){location.hash='#/workspace/'+project().id;document.dispatchEvent(new CustomEvent('studio-open-material',{detail:{id:b.dataset.id}}));return}if(a==='studio-run'){await showRun(b.dataset.id);return}if(a==='studio-selected-stroke-space'){if(selectedStroke)await mutate([{type:'stroke_to_space',targetId:selectedStroke}],'手绘线建面');return}if(a==='studio-stroke-delete'){if(selectedStroke)await mutate([{type:'delete_stroke',targetId:selectedStroke}],'删除笔迹');return}if(a==='studio-pen'){selectedStroke='';view='plan';drawing=null;selected='';pen=!pen;render();return}if(a==='studio-stroke-space'){const stroke=currentOption()?.plan.strokes?.at(-1);if(stroke)await mutate([{type:'stroke_to_space',targetId:stroke.id}],'手绘线建面',false,()=>{pen=false});return}if(a==='studio-view'){selectedStroke='';view=b.dataset.view;pen=false;if(view!=='plan')drawing=null;render();return}if(a==='studio-zoom-in'||a==='studio-zoom-out'){zoom=Math.max(1,Math.min(6,zoom*(a==='studio-zoom-in'?1.4:1/1.4)));viewport();return}if(a==='studio-fit'){zoom=1;panX=0;panY=0;viewport();return}if(a==='studio-select'||a==='studio-cancel-polygon'){selectedStroke='';pen=false;selected='';drawing=null;view='plan';render();return}if(a==='studio-draw-polygon'){selectedStroke='';pen=false;if(drawing)return;view='plan';selected='';drawer='';drawing={optionId:activeOption,points:[],closing:false};render();return}if(a==='studio-close-polygon'){await closePolygon();return}if(a==='studio-undo')return await step();if(a==='studio-redo')return await step(true);if(a==='studio-metrics')return await metricsReply();if(a==='studio-add'||a==='studio-preset')await mutate([{type:'add_space',name:b.dataset.name||'空间 '+((currentOption()?.plan.spaces.length||0)+1),area:Number(b.dataset.area)||20}],'添加空间',true);else if(a==='studio-clone')await mutate([{type:'duplicate_option'}],'复制方案');else if(a==='studio-grow'){if(!selected)return toast('先在画布上选中空间。');await mutate([{type:'update_space',targetId:selected,scale:1.1}],'放大空间')}else if(a==='studio-remove')await mutate([{type:'delete_space',targetId:selected}],'删除空间');else if(a==='studio-duplicate')await mutate([{type:'duplicate_space',targetId:selected}],'复制空间');else if(a==='studio-rotate'){const s=currentOption()?.plan.spaces.find(s=>s.id===selected);if(s)await mutate([{type:'update_space',targetId:selected,width:s.depth,depth:s.width}],'旋转空间')}}catch(error){toast(error.message)}}

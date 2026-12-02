@@ -201,10 +201,10 @@ export function mountExtrusion(svg,plan,program,{select,commit,render,camera}){
   });
 }
 
-export function mountMassOrbit(svg,plan,program,camera,selection,render,sculpt=false,shapeOptions=()=>({})) {
+export function mountMassOrbit(svg,plan,program,camera,{selection,select,render}) {
   let drag=null;
   function paint(){
-    const template=new DOMParser().parseFromString(axonSvg(plan,program,{interactive:true,selected:selection(),camera,sculpt,...shapeOptions()}),'image/svg+xml').documentElement;
+    const template=new DOMParser().parseFromString(axonSvg(plan,program,{interactive:true,selected:selection(),camera,editBase:true}),'image/svg+xml').documentElement;
     const [x,y,w,h]=template.getAttribute('viewBox').split(' ').map(Number);
     svg.innerHTML=template.innerHTML;
     svg.setAttribute('viewBox',[x+w*(1-1/camera.zoom)/2+camera.panX,y+h*(1-1/camera.zoom)/2+camera.panY,w/camera.zoom,h/camera.zoom].join(' '));
@@ -213,9 +213,15 @@ export function mountMassOrbit(svg,plan,program,camera,selection,render,sculpt=f
   paint();
   svg.style.touchAction='none';
   svg.addEventListener('contextmenu',e=>e.preventDefault());
+  svg.addEventListener('click',e=>{
+    const solid=e.target.closest('[data-solid]');
+    if(!solid||e.shiftKey||e.target.closest('[data-roof]')||solid.dataset.solid===selection())return;
+    select(solid.dataset.solid);
+    render();
+  });
   svg.addEventListener('pointerdown',e=>{
     if(drag||!e.isPrimary||![0,1,2].includes(e.button))return;
-    if(e.button===0&&!e.shiftKey&&e.target.closest('[data-roof]'))return;
+    if(e.button===0&&!e.shiftKey&&e.target.closest('[data-solid],[data-base-vertex]'))return;
     e.preventDefault();e.stopImmediatePropagation();
     drag={id:e.pointerId,x:e.clientX,y:e.clientY,pan:e.button!==0};
     svg.dataset.gestureRoute=location.hash;svg.setPointerCapture(e.pointerId);

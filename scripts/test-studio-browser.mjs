@@ -8,8 +8,58 @@ const qaOut=resolve(process.env.STUDIO_QA_OUT||'artifacts/studio-qa');await mkdi
 const realFetch=globalThis.fetch,wait=ms=>new Promise(r=>setTimeout(r,ms)),origin='http://localhost:3187',dir=await mkdtemp(join(tmpdir(),'studio-browser-')),token='browser-bootstrap-'.repeat(4);let lastContext;let app,chrome,ws,cookie='',counter=0,mode='ok',pending,release,modelCalls=0,errors=[];const outcomes=[];
 const api=async(path,method='GET',body)=>{const r=await realFetch(origin+path,{method,headers:{Origin:origin,cookie,...(body?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)});const d=await r.json();assert.ok(r.ok,JSON.stringify(d));return d};
 let releaseFinalReview;
-globalThis.fetch=async(url,options)=>{if(String(url).startsWith('https://api.deepseek.com/')){if(String(url).endsWith('/models'))return Response.json({data:[{id:'deepseek-chat'}]});modelCalls++;const content=JSON.parse(options.body).messages[1].content;lastContext=JSON.parse(typeof content==='string'?content:content[0].text);if(lastContext.projectId?.startsWith('final-')){const source=lastContext.sources.find(s=>s.page===2)||lastContext.sources.find(s=>s.readStatus==='text-extraction');assert.ok(source);if(mode==='final-pending')await new Promise(resolve=>{releaseFinalReview=resolve});return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({summary:'建议补充入口图。',comments:[{title:'核对入口动线',dimension:'论据支撑',priority:0,sourceId:source.id,quote:'Community reading pavilion',kind:'依据不足',evidence:'提交材料中有阅览亭说明。',need:'请补动线图。',suggestion:'标出访客入口。',question:'从哪里到达？'}]})}}],usage:{prompt_tokens:20,completion_tokens:20}})}if(mode==='pending')await new Promise(r=>release=r);if(mode==='failure')return Response.json({error:{message:'mock unavailable'}},{status:429});return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({message:'建议增加共享阅读与交流空间，请结合任务书判断。',actions:[{type:'add_space',name:'AI阅读区',area:15},{type:'add_space',name:'AI交流区',area:10}],questions:[]})}}],usage:{prompt_tokens:50,completion_tokens:80}})}return realFetch(url,options)};
-const inflight=new Map();function cdp(method,params={}){return new Promise((resolve,reject)=>{const id=++counter;inflight.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}))})}async function js(expression){const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text+': '+r.exceptionDetails.exception?.description);return r.result.value}async function until(fn,label){for(let i=0;i<600;i++){if(await fn())return;await wait(75)}throw Error('Timeout: '+label)}const click=selector=>js(`document.querySelector(${JSON.stringify(selector)}).click()`),state=()=>api('/api/state');let pid;async function p(){return (await state()).state.projects.find(p=>p.id===pid)}const count=async()=> (await p()).workflow.options.flatMap(o=>o.plan.spaces).length;const space=async()=> (await p()).workflow.options[0].plan.spaces[0];const chat=async text=>{await js(`(()=>{const el=document.querySelector('#studio-chat-input');el.value=${JSON.stringify(text)};el.dispatchEvent(new Event('input',{bubbles:true}));el.form.requestSubmit()})()`)};async function screenshot(name){const r=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await writeFile(qaOut+'/'+name+'.png',Buffer.from(r.data,'base64'))}async function settled(){await until(()=>js(`document.querySelector('.save-status')?.textContent.includes('已保存')`),'cloud save')}
+globalThis.fetch=async(url,options)=>{if(String(url).startsWith('https://api.deepseek.com/')){if(String(url).endsWith('/models'))return Response.json({data:[{id:'deepseek-chat'},{id:'deepseek-test-vision',input_modalities:['image']}]});modelCalls++;const content=JSON.parse(options.body).messages[1].content;lastContext=JSON.parse(typeof content==='string'?content:content[0].text);if(lastContext.houseSourceId==='house-drawing'){
+  assert.ok(Array.isArray(content)&&content.some(part=>part.type==='image_url'));
+  assert.equal(lastContext.sources[0].page,2);
+  const walls=[[[0,0],[6000,0]],[[6000,0],[6000,4000]],[[6000,4000],[0,4000]],[[0,4000],[0,0]],[[3000,0],[3000,4000]]]
+    .map(([a,b],i)=>({a,b,t:i===4?120:200,openings:i===4?[{type:'door',from:850,to:1650,hinge:'from',into:[3600,1300],unsure:false}]:[]}));
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+    name:'测试两室户型',height:2800,heightEstimated:true,scaleEstimated:false,notes:['核对图中的隔墙厚度。'],
+    walls,rooms:[{name:'起居室',at:[1400,2000],area:null},{name:'书房',at:[4300,2000],area:null}],
+    furniture:[{key:'desk',at:[4350,900],rot:90}]
+  })}}]});
+}
+if(lastContext.assistantSkill==='floorplan-to-3d'){
+  const source=lastContext.sources.find(row=>row.id===lastContext.traceSourceId);
+  assert.ok(source);
+  const image=lastContext.traceMode==='image';
+  assert.equal(Array.isArray(content)&&content.some(part=>part.type==='image_url'),image);
+  assert.equal(source.readStatus==='content',image);
+  const spaces=image?[
+    {name:'阅览室',vertices:[[.1,.1],[.3,.1],[.3,.2],[.1,.2]]},
+    {name:'交流室',vertices:[[.3,.1],[.5,.1],[.5,.2],[.3,.2]]}
+  ]:[];
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+    message:'请复核底图轮廓。',title:image?'图纸识别体块':'描图体块预览',sourceIds:[source.id],
+    spaces,checks:['请确认入口和墙厚。'],questions:[]
+  })}}]});
+}
+if(['accurate-floorplan-3d','concept-design'].includes(lastContext.assistantSkill)){
+  const groups=lastContext.skillEvidence;
+  const compare=lastContext.assistantSkill==='concept-design';
+  assert.equal(groups.length,compare?2:1);
+  const used=compare?groups.map(group=>group.evidence[0].id):[groups[0].evidence.find(row=>row.kind==='boundary').id];
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+    message:compare?'可以按布置面积和入口条件比较两案。':'找到了相接的空间轮廓。',
+    observations:[{title:'核对入口条件',comment:'结合实际图纸说明主要空间如何到达。',evidenceIds:used,sourceIds:['student-request']}],
+    questions:['入口和实际门洞在哪？']
+  })}}]});
+}
+if(lastContext.assistantSkill==='architectural-concept-design'){
+  const task=lastContext.sources.find(source=>source.readStatus==='text-extraction');
+  assert.ok(task?.text.includes('Community reading pavilion'));
+  const proposals=[{title:'庭院式草稿',x:3,y:4,exchangeX:5,exchangeY:10,idea:'将阅览区和交流区错开，留出向东打开的小庭院。'},{title:'步道式草稿',x:9,y:5,exchangeX:15,exchangeY:5,idea:'沿场地步道依次布置阅览区和交流区。'}];
+  const alternatives=proposals.map(({title,x,y,exchangeX,exchangeY,idea})=>({
+    title,strategy:idea,circulation:'入口经过开放交流区到达安静阅览区。',
+    sourceIds:[task.id,'student-request'],assumptions:['场地朝向待核对。'],checks:['核对入口与场地步道。'],
+    spaces:[{programId:'',name:'安静阅览',x,y,width:5,depth:4,height:3},
+      {programId:'',name:'交流区',x:exchangeX,y:exchangeY,width:4,depth:3,height:3}]
+  }));
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+    message:'可以比较庭院式和步道式空间组织。',alternatives,questions:['入口从哪个方向到达？']
+  })}}],usage:{prompt_tokens:40,completion_tokens:70}});
+}if(lastContext.projectId?.startsWith('final-')){const source=lastContext.sources.find(s=>s.page===2)||lastContext.sources.find(s=>s.readStatus==='text-extraction');assert.ok(source);if(mode==='final-pending')await new Promise(resolve=>{releaseFinalReview=resolve});return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({summary:'建议补充入口图。',comments:[{title:'核对入口动线',dimension:'论据支撑',priority:0,sourceId:source.id,quote:'Community reading pavilion',kind:'依据不足',evidence:'提交材料中有阅览亭说明。',need:'请补动线图。',suggestion:'标出访客入口。',question:'从哪里到达？'}]})}}],usage:{prompt_tokens:20,completion_tokens:20}})}if(mode==='pending')await new Promise(r=>release=r);if(mode==='failure')return Response.json({error:{message:'mock unavailable'}},{status:429});return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({message:'建议增加共享阅读与交流空间，请结合任务书判断。',actions:[{type:'add_space',name:'AI阅读区',area:15},{type:'add_space',name:'AI交流区',area:10}],questions:[]})}}],usage:{prompt_tokens:50,completion_tokens:80}})}return realFetch(url,options)};
+const inflight=new Map();function cdp(method,params={},sessionId){return new Promise((resolve,reject)=>{const id=++counter;inflight.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}))})}async function js(expression){const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text+': '+r.exceptionDetails.exception?.description);return r.result.value}async function until(fn,label){for(let i=0;i<600;i++){if(await fn())return;await wait(75)}throw Error('Timeout: '+label)}const click=selector=>js(`document.querySelector(${JSON.stringify(selector)}).click()`),state=()=>api('/api/state');let pid;async function p(){return (await state()).state.projects.find(p=>p.id===pid)}const count=async()=> (await p()).workflow.options.flatMap(o=>o.plan.spaces).length;const space=async()=> (await p()).workflow.options[0].plan.spaces[0];const chat=async text=>{await js(`(()=>{const el=document.querySelector('#studio-chat-input');el.value=${JSON.stringify(text)};el.dispatchEvent(new Event('input',{bubbles:true}));el.form.requestSubmit()})()`)};async function screenshot(name){const r=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await writeFile(qaOut+'/'+name+'.png',Buffer.from(r.data,'base64'))}async function settled(){await until(()=>js(`document.querySelector('.save-status')?.textContent.includes('已保存')`),'cloud save')}
 try{app=await createStudioServer({dataDir:dir,origin,bootstrapToken:token,publicDir:resolve('dist/public')});await new Promise(r=>app.server.listen(3187,r));const setup=await realFetch(origin+'/api/auth/setup',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({token,email:'qa@example.test',name:'测试学生',password:'browser-password-123'})});cookie=setup.headers.get('set-cookie').split(';')[0];await api('/api/admin/ai','POST',{apiKey:'test-browser-key-1234567890',enabled:true,userDailyLimit:20,siteDailyLimit:30});
 chrome=spawn(process.env.CHROME_BIN||'/usr/bin/chromium',['--headless','--no-sandbox','--disable-dev-shm-usage','--use-angle=swiftshader','--enable-unsafe-swiftshader','--no-first-run','--disable-popup-blocking','--remote-debugging-port=0','--user-data-dir='+dir+'/chrome','--window-size=1440,1000','about:blank'],{stdio:'ignore'});let target;await until(async()=>{try{const port=(await readFile(join(dir,'chrome','DevToolsActivePort'),'utf8')).split(/\r?\n/)[0];target=(await (await realFetch('http://127.0.0.1:'+port+'/json')).json()).find(t=>t.type==='page');return !!target}catch{return false}},'browser start');ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise(r=>ws.addEventListener('open',r,{once:true}));ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.id&&inflight.has(m.id)){const q=inflight.get(m.id);inflight.delete(m.id);m.error?q.reject(Error(JSON.stringify(m.error))):q.resolve(m.result)}else if(m.method==='Page.javascriptDialogOpening'&&m.params.type==='beforeunload'){void cdp('Page.handleJavaScriptDialog',{accept:true})}else if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text)});await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Network.enable');await cdp('Network.setCookie',{name:cookie.split('=')[0],value:cookie.split('=').slice(1).join('='),url:origin,secure:false,httpOnly:true});await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});await cdp('Page.navigate',{url:origin+'/#/projects'});await until(()=>js(`!!document.querySelector('[data-action="new-project"]')`),'projects');await click('[data-action="new-project"]');await until(()=>js(`!!document.querySelector('.studio')`),'new canvas');pid=await js(`location.hash.split('/')[2]`);await settled();assert.equal(await count(),0);assert.equal(await js(`document.querySelectorAll('.studio [required]').length`),0);outcomes.push('One click creates blank canvas with zero required fields');await screenshot('studio-empty-desktop');
 await click('[data-action="studio-add"]');await until(async()=>await count()===1,'manual add');await settled();assert.equal(modelCalls,0);const initial=await space();await screenshot('studio-selected-desktop');
@@ -178,8 +228,9 @@ const viewBeforeLegacy=await state(),legacyViewDraft=structuredClone(viewBeforeL
 delete legacyViewDraft.projects.find(row=>row.id===pid).workflow.options[0].viewpoints;
 const legacyViewResponse=await realFetch(origin+'/api/state',{method:'PUT',headers:{Origin:origin,cookie,'Content-Type':'application/json','X-Plan-Geometry':'3','X-Plan-Underlay':'1','If-Match':viewBeforeLegacy.etag},body:JSON.stringify(legacyViewDraft)});
 assert.equal(legacyViewResponse.status,409);
+const namedViewDocument=await js('performance.timeOrigin');
 await cdp('Page.reload');
-await until(()=>js(`!!document.querySelector('[data-plan-canvas]')`),'reopen named view project');
+await until(()=>js(`performance.timeOrigin!==${namedViewDocument}&&!!document.querySelector('[data-plan-canvas]')`),'reopen named view project');
 await click('[data-action="studio-drawer"][data-panel="viewpoints"]');
 await click('[data-action="studio-open-viewpoint"]');
 assert.equal(await js(`document.querySelector('[data-plan-canvas]').getAttribute('viewBox')`),savedViewBox);
@@ -1029,36 +1080,69 @@ await until(()=>js("document.querySelector('.classroom')?.innerText.includes('�
 await js("location.hash='#/projects'");
 await until(()=>js("!!document.querySelector('[data-action=new-project]')"),'open drafts');
 await click('[data-action=new-project]');
-await until(()=>js("!!document.querySelector('#studio-canvas')"),'new draft for freeform');
-const sculptProject=await js("location.hash.split('/')[2]");
+await until(()=>js("!!document.querySelector('#studio-canvas')"),'draft for footprint editing');
+const footprintProject=await js("location.hash.split('/')[2]");
 await click('[data-action=studio-add]');
-const massState=async()=>js(`fetch('/api/state').then(r=>r.json()).then(d=>d.state.projects.find(p=>p.id===${JSON.stringify(sculptProject)})?.workflow?.options[0]?.plan.spaces[0])`);
-await until(async()=>Boolean((await massState())?.height),'add source mass');
+const massState=()=>js(`fetch('/api/state').then(r=>r.json()).then(d=>d.state.projects.find(p=>p.id===${JSON.stringify(footprintProject)})?.workflow?.options[0]?.plan.spaces[0])`);
+await until(async()=>Boolean((await massState())?.height),'source rectangle');
+const rectangle=await massState();
 await click('[data-action=studio-view][data-view=axon]');
-await click('[data-action=studio-mass-sculpt]');
-const face=await js(`(()=>{const svg=document.querySelector('#studio-canvas svg');const el=[...svg.querySelectorAll('[data-mass-axis="0,0,1"]')].find(el=>{const b=el.getBoundingClientRect();return b.width>4&&b.height>4&&document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===el});if(!el)throw Error('roof not visible');const b=el.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2,pxPerM:svg.getScreenCTM().d*12}})()`);
-await drag({x:face.x,y:face.y},{x:face.x,y:face.y-face.pxPerM*.5});
-await until(async()=>Boolean((await massState())?.mass),'sculpt saves a curve');
-const shaped=(await massState()).mass;
-await screenshot('classroom-curved-edit');
+const corner='[data-base-vertex="2"]';
+await until(()=>js(`document.querySelectorAll('[data-base-vertex]').length===4`),'rectangle corners visible without mode switch');
+assert.equal(await js(`!!document.querySelector('[data-action=studio-mass-sculpt]')`),false);
+const sky=await js(`(()=>{const svg=document.querySelector('#studio-canvas svg');const b=svg.getBoundingClientRect();return {x:b.x+b.width*.85,y:b.y+b.height*.16}})()`);
+await drag(sky,{x:sky.x+35,y:sky.y+18});
+await until(()=>js(`Number(document.querySelector('#studio-canvas svg').dataset.yaw)>1`),'orbit before corner edit');
+const axonPoint=(x,y)=>js(`import('/shared/space-planning.js').then(({axonProjection})=>{
+  const svg=document.querySelector('#studio-canvas svg');
+  const [u,v]=axonProjection({yaw:Number(svg.dataset.yaw),pitch:Number(svg.dataset.pitch)})(${x},${y});
+  const point=new DOMPoint(u,v).matrixTransform(svg.getScreenCTM());
+  return {x:point.x,y:point.y};
+})`);
+const [x,y]=[rectangle.x+rectangle.width,rectangle.y+rectangle.depth];
+const from=await axonPoint(x,y);
+const to=await axonPoint(x+2,y+1);
+await cdp('Input.dispatchMouseEvent',{type:'mousePressed',...from,button:'left',clickCount:1});
+await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...to,button:'left',buttons:1});
+const onScreen=await js(`(()=>{const circle=document.querySelector('${corner} .axon-base-dot');const {x,y,width,height}=circle.getBoundingClientRect();return {x:x+width/2,y:y+height/2}})()`);
+assert.ok(Math.hypot(onScreen.x-to.x,onScreen.y-to.y)<1.5);
+assert.deepEqual(await massState(),rectangle,'drag preview stays local until release');
+await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',...to,button:'left',clickCount:1});
+await until(async()=>Boolean((await massState())?.geometry),'corner move saves a polygon');
+await settled();
+const edited=await massState(),editedVertices=edited.geometry.vertices;
+assert.equal(edited.height,rectangle.height);
+assert.equal(edited.mass,undefined);
+assert.deepEqual(editedVertices.filter((_,i)=>i!==2),[[rectangle.x,rectangle.y],[x,rectangle.y],[rectangle.x,y]]);
+assert.ok(Math.abs(editedVertices[2][0]-x-2)<.09&&Math.abs(editedVertices[2][1]-y-1)<.09);
+await screenshot('studio-footprint-corner');
+const current=await axonPoint(...editedVertices[2]),crossing=await axonPoint(rectangle.x+rectangle.width/2,rectangle.y-2);
+await cdp('Input.dispatchMouseEvent',{type:'mousePressed',...current,button:'left',clickCount:1});
+await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...crossing,button:'left',buttons:1});
+await until(()=>js(`document.querySelector('[data-mass-help]').textContent.includes('取消本次修改')`),'crossing footprint warns during drag');
+await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',...crossing,button:'left',clickCount:1});
+assert.deepEqual(await massState(),edited);
+await click('[data-action=studio-view][data-view=plan]');
+await until(()=>js(`document.querySelectorAll('#studio-canvas [data-vertex-index]').length===4`),'same corners render in plan');
 await click('[data-action=studio-undo]');
-await until(async()=>!(await massState()).mass,'curve undo');
+await until(async()=>!(await massState()).geometry,'footprint undo restores the rectangle');
+await settled();
 await click('[data-action=studio-redo]');
-await until(async()=>Boolean((await massState())?.mass),'curve redo');
+await until(async()=>Boolean((await massState()).geometry),'footprint redo restores the irregular polygon');
+await settled();
 await cdp('Page.reload');
-await until(()=>js("!!document.querySelector('#studio-canvas')"),'curve reopened');
-assert.deepEqual((await massState()).mass,shaped);
-outcomes.push('Freeform roof drag is saved, undone, redone and reopened from SQLite');
-
+await until(()=>js("!!document.querySelector('#studio-canvas')"),'edited footprint reopened');
+assert.deepEqual(await massState(),edited);
+outcomes.push('A real drag moves one rectangle corner in two axes after orbit; live preview, guard, height, plan, undo, redo and reload are verified');
 await js(`location.hash=${JSON.stringify(taskHash)}`);
-await until(()=>js("!!document.querySelector('.classroom a[href^=\\\"#/final-new/classroom/\\\"]')"),'return to course to submit curved draft');
+await until(()=>js("!!document.querySelector('.classroom a[href^=\\\"#/final-new/classroom/\\\"]')"),'return to course to submit edited footprint');
 await click('.classroom a[href^="#/final-new/classroom/"]');
-await until(()=>js("document.querySelector('[data-import-project]')?.options.length===1&&!!document.querySelector('#final-submit-form').classroom"),'curved draft available for import');
+await until(()=>js("document.querySelector('[data-import-project]')?.options.length===1&&!!document.querySelector('#final-submit-form').classroom"),'edited footprint available for import');
 await click('.final-import summary');
 await click('[data-import-save]');
 await until(()=>js("!!document.querySelector('#final-submit-form')?.elements.source.value"),'frozen stage shape selected');
-await js("(()=>{const f=document.querySelector('#final-submit-form');f.elements.title.value='课堂曲面草稿';f.requestSubmit()})()");
-await until(()=>js("document.querySelector('.classroom')?.innerText.includes('课堂曲面草稿')"),'curved draft becomes a course submission');
+await js("(()=>{const f=document.querySelector('#final-submit-form');f.elements.title.value='课堂体块草稿';f.requestSubmit()})()");
+await until(()=>js("document.querySelector('.classroom')?.innerText.includes('课堂体块草稿')"),'edited footprint becomes a course submission');
 await switchCookie(facultyCookie);
 await cdp('Page.navigate',{url:origin+'/?roleqa=teacher'+classHash});
 await until(()=>js("document.querySelectorAll('[data-class-action=group]').length===2"),'teacher sees roster');
@@ -1085,6 +1169,215 @@ await until(()=>js("!!document.querySelector('.drawing-region')"),'saved PDF reg
 assert.equal(await js("!!document.querySelector('[data-action=room-final-verdict]')"),false);
 await screenshot('classroom-peer-region');
 outcomes.push('Real accounts open a classroom, submit a PDF, allocate peer review and save a region on the assigned page');
+
+
+await switchCookie(cookie);
+await cdp('Page.navigate',{url:origin+'/?roleqa=concept-skill#/projects'});
+await until(()=>js(`!!document.querySelector('[data-action=new-project]')`),'concept-skill project page');
+await click('[data-action=new-project]');
+await until(()=>js(`!!document.querySelector('[data-action=studio-concept-prompt]')`),'concept skill prompt available');
+const conceptProject=await js("location.hash.split('/')[2]");
+const conceptDraft=async()=>(await state()).state.projects.find(p=>p.id===conceptProject);
+await settled();
+const originalOption=(await conceptDraft()).workflow.options[0];
+const conceptDoc=await cdp('DOM.getDocument');
+const conceptInput=await cdp('DOM.querySelector',{nodeId:conceptDoc.root.nodeId,selector:'#studio-file-input'});
+await cdp('DOM.setFileInputFiles',{nodeId:conceptInput.nodeId,files:[dir+'/task.pdf']});
+await until(async()=> (await conceptDraft()).files.some(f=>f.extractedText?.includes('Community reading pavilion')),'concept task book uploaded');
+await until(()=>js(`!document.querySelector('#studio-chat-form [type=submit]').disabled`),'concept materials ready');
+await click('[data-action=studio-concept-prompt]');
+assert.match(await js(`document.querySelector('#studio-chat-input').value`),/两套可编辑/);
+const requestsBefore=modelCalls;
+await chat('根据任务书给我两个校园阅读亭方案，一个围绕庭院，一个沿步道展开。');
+await until(()=>js(`document.querySelectorAll('[data-concept-preview] figure svg').length===2`),'two plans appear');
+assert.equal(modelCalls,requestsBefore+1);
+assert.equal((await conceptDraft()).workflow.options.length,1);
+assert.match(await js(`document.querySelector('[data-concept-preview]').textContent`),/task\.pdf/);
+assert.match(await js(`document.querySelector('[data-concept-preview]').textContent`),/32 ㎡/);
+await screenshot('studio-concept-two-plans');
+await click('[data-action=studio-concept-view][data-value=axon]');
+assert.equal(await js(`document.querySelectorAll('[data-concept-preview] svg[aria-label="空间概念体块预览"]').length`),2);
+await click('[data-action=studio-accept-concept][data-value="1"]');
+await until(async()=> (await conceptDraft()).workflow.options.length===2,'only selected concept saved');
+await settled();
+const adopted=(await conceptDraft()).workflow.options[1];
+assert.equal(adopted.title,'步道式草稿');
+assert.deepEqual((await conceptDraft()).workflow.options[0],originalOption);
+assert.ok((await conceptDraft()).workflow.program.every(row=>row.origin==='estimate'));
+await click('[data-action=studio-view][data-view=axon]');
+const cornerStart=await axonPoint(19,8),cornerEnd=await axonPoint(21,9);
+await drag(cornerStart,cornerEnd);
+await until(async()=> (await conceptDraft()).workflow.options[1].plan.spaces[1].geometry?.kind==='polygon','saved AI concept corner is editable');
+await settled();
+await click('[data-action=studio-undo]');
+await until(async()=> !(await conceptDraft()).workflow.options[1].plan.spaces[1].geometry,'undo the AI concept corner edit');
+await settled();
+await click('[data-action=studio-undo]');
+await until(async()=> (await conceptDraft()).workflow.options.length===1,'undo adoption atomically');
+outcomes.push('Concept skill reads a task PDF, returns two previews in one call, and saves one editable option with undo');
+
+
+await click('[data-action=studio-view][data-view=plan]');
+await click('[data-action=studio-add]');
+await until(async()=> (await conceptDraft()).workflow.options[0].plan.spaces.length===1,'manual sketch for the text-only fallback');
+await settled();
+await click('[data-action="studio-drawer"][data-panel="underlay"]');
+await js(`document.querySelector('#studio-underlay-import').requestSubmit()`);
+await until(async()=>Boolean((await conceptDraft()).workflow.options[0].plan.underlay),'use a PDF page as the trace source');
+await settled();
+await click('[data-action=studio-underlay-calibrate]');
+await drag(await point(3,4),await point(3,4));
+await drag(await point(13,4),await point(13,4));
+await until(()=>js(`!!document.querySelector('#studio-underlay-scale')`),'two real scale points');
+await js(`(()=>{const form=document.querySelector('#studio-underlay-scale');form.elements.meters.value='10';form.requestSubmit()})()`);
+await until(async()=> (await conceptDraft()).workflow.options[0].plan.underlay?.calibrationMeters===10,'source scale persists');
+await settled();
+const baseBeforeTrace=(await conceptDraft()).workflow.options[0];
+await click('.studio-underlay-panel [data-action=studio-trace-skill]');
+await until(()=>js(`document.querySelector('[data-studio-skill-result="floorplan-to-3d"]')?.textContent.includes('学生描出的空间')`),'text-only service offers verified traced geometry');
+await click('[data-action=studio-discard-preview]');
+assert.equal((await conceptDraft()).workflow.options.length,1);
+await api('/api/admin/ai','POST',{apiKey:'test-browser-key-1234567890',enabled:true,model:'deepseek-test-vision',userDailyLimit:20,siteDailyLimit:30});
+await click('.studio-underlay-panel [data-action=studio-trace-skill]');
+await until(()=>js(`document.querySelector('[data-studio-skill-result="floorplan-to-3d"]')?.textContent.includes('AI 从图上估读')`),'model recognizes the attached PDF image');
+assert.equal((await conceptDraft()).workflow.options.length,1);
+assert.match(await js(`document.querySelector('.studio-trace-preview').textContent`),/定标线段为 10 m/);
+assert.equal(await js(`document.querySelectorAll('.studio-trace-overlay .sp-space').length`),2);
+assert.ok(await js(`!!document.querySelector('.studio-trace-overlay .plan-underlay image')`));
+await screenshot('studio-skill-trace');
+await click('.studio-trace-preview [data-action=studio-accept-concept]');
+await until(async()=> (await conceptDraft()).workflow.options.length===2,'accept the recognized outline as a new 3D draft');
+await settled();
+const traced=(await conceptDraft()).workflow.options[1];
+assert.deepEqual((await conceptDraft()).workflow.options[0],baseBeforeTrace);
+assert.equal(traced.plan.underlay.calibrationMeters,10);
+assert.deepEqual(traced.plan.spaces[0].geometry.vertices,[[3,4],[9,4],[9,8],[3,8]]);
+await until(()=>js(`document.querySelector('#studio-canvas svg')?.getAttribute('aria-label')==='空间概念体块预览'`),'saved outline opens in mass mode');
+outcomes.push('A calibrated PDF page reaches the vision provider; original overlay and fallback can be reviewed before editable massing is saved');
+
+await click('[data-action=studio-audit-skill]');
+await until(()=>js(`document.querySelector('[data-studio-skill-result="accurate-floorplan-3d"]')?.textContent.includes('共边 4 m')`),'geometry audit reports the shared 4 m edge');
+assert.match(await js(`document.querySelector('.studio-skill-report').textContent`),/48 ㎡/);
+await screenshot('studio-skill-audit');
+await js(`[...document.querySelectorAll('.studio-skill-evidence li')].find(row=>row.textContent.includes('共边 4 m')).querySelector('button').click()`);
+await until(()=>js(`document.querySelectorAll('#studio-canvas [data-located-space]').length===2`),'audit locates both rooms on the plan');
+assert.deepEqual((await conceptDraft()).workflow.options[1],traced);
+outcomes.push('Draft audit derives areas and common edges from saved polygons and locates both rooms without changing the draft');
+
+await click('[data-action=studio-compare]');
+await until(()=>js(`!!document.querySelector('[data-action=studio-compare-skill]')`),'compare the original and recognized draft');
+await click('[data-action=studio-compare-skill]');
+await until(()=>js(`document.querySelectorAll('[data-studio-skill-result="concept-design"] .studio-comparison-panes figure').length===2`),'AI explains both selected options');
+assert.deepEqual(lastContext.assistantCompareOptionIds,[traced.id,baseBeforeTrace.id]);
+assert.match(await js(`document.querySelector('.studio-skill-report').textContent`),/核对入口条件/);
+await click('[data-studio-skill-result="concept-design"] [data-action=studio-concept-view][data-value=axon]');
+assert.equal(await js(`document.querySelectorAll('.studio-skill-report svg[aria-label="空间概念体块预览"]').length`),2);
+assert.deepEqual((await conceptDraft()).workflow.options,[baseBeforeTrace,traced]);
+await screenshot('studio-skill-compare');
+outcomes.push('AI compares the chosen left and right options with canvas evidence and leaves both drafts unchanged');
+
+
+await writeFile(dir+'/house-review.pdf',pdfFixture([
+  'BT /F1 16 Tf 40 700 Td (Project statement) Tj ET',
+  '2 w 90 360 360 240 re S 270 360 m 270 512 l S 270 560 m 270 600 l S BT /F1 14 Tf 100 620 Td (6000 mm - Reading apartment) Tj ET'
+]));
+await js("location.hash='#/final-new'");
+await until(()=>js("!!document.querySelector('#final-submit-form')"),'house-plan independent review form');
+const houseFileDoc=await cdp('DOM.getDocument');
+const houseFileField=await cdp('DOM.querySelector',{nodeId:houseFileDoc.root.nodeId,selector:'#final-submit-form [type=file]'});
+await cdp('DOM.setFileInputFiles',{nodeId:houseFileField.nodeId,files:[dir+'/house-review.pdf']});
+await js("(()=>{const f=document.querySelector('#final-submit-form');f.elements.title.value='户型设计器评阅';f.requestSubmit()})()");
+await until(()=>js("!!document.querySelector('[data-action=room-house-setup]')"),'house skill visible on the review version');
+const houseRoom=await js("location.hash.split('/')[2]");
+const houseUrl='/api/review-rooms/'+houseRoom;
+const {room:houseFirst}=await api(houseUrl);
+const firstHouseBase=houseUrl+'/versions/'+houseFirst.version.id+'/house-plan';
+await click('[data-action=room-house-setup]');
+await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'vision-capable house setup');
+await js("(()=>{const f=document.querySelector('#room-house-ai-form');f.elements.page.value='2';f.elements.reference.value='总开间 6000 mm';f.requestSubmit()})()");
+await until(()=>js("!!document.querySelector('[data-house-preview] iframe')"),'AI HouseSpec opens an isolated preview');
+assert.equal((await api(houseUrl)).room.housePlan,null);
+const draftHouseId=await js("document.querySelector('#room-house-publish-form [name=draftId]').value");
+const draftHousePage=await realFetch(origin+firstHouseBase+'/view?draft='+draftHouseId,{headers:{cookie}});
+assert.equal(draftHousePage.status,200);
+assert.match(draftHousePage.headers.get('content-security-policy'),/sandbox allow-scripts allow-downloads/);
+assert.match(draftHousePage.headers.get('content-security-policy'),/script-src-attr 'none'/);
+assert.equal((await realFetch(origin+firstHouseBase+'/view?draft='+draftHouseId)).status,401);
+let houseTarget,houseSession;
+async function inHouse(expression){
+  // The sandboxed document runs as an out-of-process iframe in Chromium.
+  const {targetInfos}=await cdp('Target.getTargets');
+  const child=targetInfos.find(target=>target.type==='iframe'&&target.url.includes('/house-plan/view'));
+  if(!child)return null;
+  if(child.targetId!==houseTarget){
+    const {sessionId}=await cdp('Target.attachToTarget',{targetId:child.targetId,flatten:true});
+    houseTarget=child.targetId;
+    houseSession=sessionId;
+  }
+  const value=await cdp('Runtime.evaluate',{expression,returnByValue:true},houseSession);
+  if(value.exceptionDetails)throw Error(value.exceptionDetails.exception?.description||value.exceptionDetails.text);
+  return value.result?.value;
+}
+await until(()=>inHouse("document.body?.textContent.includes('起居室')&&document.body.textContent.includes('书房')&&document.querySelector('#viewSeg .on')?.dataset.view==='2d'"),'upstream designer displays both rooms within the sandbox');
+await inHouse("[...document.querySelectorAll('#viewSeg button')].find(button=>button.dataset.view==='3d').click()");
+await until(()=>inHouse("document.querySelector('#viewSeg .on')?.dataset.view==='3d'&&[...document.querySelectorAll('canvas')].some(canvas=>canvas.width>50&&canvas.height>50)"),'upstream 3D view is interactive');
+await screenshot('review-house-plan-3d');
+await inHouse("[...document.querySelectorAll('#viewSeg button')].find(button=>button.dataset.view==='2d').click()");
+await screenshot('review-house-plan-preview');
+await js("document.querySelector('#room-house-publish-form').requestSubmit()");
+await until(()=>js("!!document.querySelector('[data-review-house] iframe')"),'confirmed HouseSpec is visible on the submitted version');
+const {room:housePublished}=await api(houseUrl);
+assert.equal(housePublished.housePlan.source.page,2);
+assert.equal(housePublished.housePlan.floors,1);
+let offlineHouse=await realFetch(origin+firstHouseBase+'/download',{headers:{cookie}});
+assert.match(offlineHouse.headers.get('content-disposition'),/attachment/);
+assert.match(await offlineHouse.text(),/window\.__PRESET__=.*测试两室户型/);
+assert.equal((await realFetch(origin+firstHouseBase+'/view')).status,401);
+await screenshot('review-house-plan-published');
+
+await click('[data-action=room-final-invite]');
+await until(()=>js("!!document.querySelector('#room-invite-form')"),'invite reviewer to house-plan version');
+await js("(()=>{const f=document.querySelector('#room-invite-form');f.elements.email.value='faculty@example.test';f.requestSubmit()})()");
+await until(()=>js("!!document.querySelector('#room-invite-url')"),'house plan invitation');
+const houseInvite=await js("document.querySelector('#room-invite-url').value");
+assert.equal((await realFetch(origin+firstHouseBase+'/view',{headers:{cookie:facultyCookie}})).status,403);
+await switchCookie(facultyCookie);
+await cdp('Page.navigate',{url:houseInvite});
+await until(()=>js("!!document.querySelector('[data-action=room-material][data-id=house-plan]')"),'teacher sees the published designer');
+assert.equal((await realFetch(origin+firstHouseBase+'/view?draft='+draftHouseId,{headers:{cookie:facultyCookie}})).status,403);
+await click('[data-action=room-material][data-id=house-plan]');
+await click('[data-review-house] [data-action=room-comment]');
+await until(()=>js("!!document.querySelector('#room-comment-form[data-source=house-plan]')"),'feedback is attached to the designer');
+await js("(()=>{const f=document.querySelector('#room-comment-form');f.elements.text.value='请在修订中说明书房门向。';f.requestSubmit()})()");
+await until(()=>js("document.querySelector('.desk-feedback')?.innerText.includes('请在修订中说明书房门向。')"),'teacher feedback saved on the fixed version');
+
+await switchCookie(cookie);
+await cdp('Page.navigate',{url:origin+'/?house=owner#/final/'+houseRoom});
+await until(()=>js("!!document.querySelector('[data-action=room-final-revise]')"),'owner sees the first house version');
+await click('[data-action=room-final-revise]');
+await until(()=>js("!!document.querySelector('#room-final-revision-form')"),'house revision form');
+await js("(()=>{const f=document.querySelector('#room-final-revision-form');f.elements.note.value='复核书房使用条件。';f.requestSubmit()})()");
+await until(()=>js("document.querySelector('#room-final-version')?.selectedOptions[0]?.textContent.includes('V2')"),'new submission version');
+assert.equal(await js("!!document.querySelector('[data-action=room-material][data-id=house-plan]')"),false);
+const {room:houseSecond}=await api(houseUrl+'?version=latest');
+const secondHouseBase=houseUrl+'/versions/'+houseSecond.version.id+'/house-plan';
+assert.equal((await realFetch(origin+secondHouseBase+'/view?draft='+draftHouseId,{headers:{cookie}})).status,404);
+const importedHouse={name:'补交图纸对应户型',height:2900,
+  walls:[[[0,0],[7000,0]],[[7000,0],[7000,4500]],[[7000,4500],[0,4500]],[[0,4500],[0,0]]].map(([a,b])=>({a,b,t:180})),
+  rooms:[{name:'阅览',at:[3000,1900]}]};
+await writeFile(dir+'/house-spec.json',JSON.stringify(importedHouse));
+await click('[data-action=room-house-setup]');
+await until(()=>js("!!document.querySelector('#room-house-import-form')"),'existing HouseSpec import');
+const houseSpecDoc=await cdp('DOM.getDocument');
+const houseSpecField=await cdp('DOM.querySelector',{nodeId:houseSpecDoc.root.nodeId,selector:'#room-house-import-form [type=file]'});
+await cdp('DOM.setFileInputFiles',{nodeId:houseSpecField.nodeId,files:[dir+'/house-spec.json']});
+await js("document.querySelector('#room-house-import-form').requestSubmit()");
+await until(()=>js("!!document.querySelector('#room-house-publish-form')"),'import preview');
+await js("document.querySelector('#room-house-publish-form').requestSubmit()");
+await until(()=>js("document.querySelector('[data-review-house] h2')?.textContent==='补交图纸对应户型'"),'V2 designer attached');
+assert.equal((await api(houseUrl+'?version='+houseFirst.version.id)).room.housePlan.name,'测试两室户型');
+assert.equal((await api(houseUrl+'?version=latest')).room.housePlan.name,'补交图纸对应户型');
+outcomes.push('Review attaches an isolated upstream HouseSpec viewer to a fixed PDF page or imported version; only authorized reviewers open it and leave notes');
 
 assert.deepEqual(errors,[]);await writeFile(qaOut+'/studio-browser-results.json',JSON.stringify({passed:true,outcomes,modelCalls,errors},null,2));console.log(JSON.stringify({passed:true,outcomes,modelCalls,errors},null,2));
 }catch(error){console.error(error.stack);if(ws?.readyState===1){console.error('UI',await js(`document.body.innerText.slice(-4000)`));await screenshot('studio-failure').catch(()=>{})}await writeFile(qaOut+'/studio-browser-results.json',JSON.stringify({passed:false,outcomes,modelCalls,errors,error:error.message},null,2));process.exitCode=1}finally{globalThis.fetch=realFetch;if(ws?.readyState===1)ws.send(JSON.stringify({id:++counter,method:'Browser.close'}));ws?.close();chrome?.kill('SIGTERM');if(app)await app.close();await wait(200);await rm(dir,{recursive:true,force:true}).catch(()=>{})}

@@ -4,7 +4,7 @@ import {requirementAreas,validateRequirementSpec} from './program-requirements.j
 import {validateMass} from './mass-geometry.js';
 import {outlineFromStroke} from './plan-geometry.js';
 import {emptyPlan,validatePlan,planMetrics,round} from './space-planning.js';
-import {areaOf,atPosition,boundsOf,footprintOf,isPolygon,outsidePlan,overlapsSpace,spaceWithEdgeLength,validateVertices,validateViewpoints} from './plan-geometry.js';
+import {areaOf,atPosition,boundsOf,footprintOf,isPolygon,moveBaseVertex,outsidePlan,overlapsSpace,spaceWithEdgeLength,validateVertices,validateViewpoints} from './plan-geometry.js';
 export const STUDIO_ACTIONS=['add_space','update_space','delete_space','duplicate_space','duplicate_option','rename_project','set_brief'];
 const value=(v,min,max)=>{if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)throw Error('尺寸超出可用范围。');return v};
 const name=(v,max=80)=>{if(typeof v!=='string'||!v.trim()||v.length>max)throw Error('请使用简短、明确的名称。');return v.trim()};
@@ -101,7 +101,7 @@ function updateSpace(space, action) {
 }
 export function assistantFacts(p,selection={}){const w=p.workflow||emptyWorkflow(p),o=studioOption(p,selection.optionId);return {projectName:p.name,optionId:o?.id||'',options:w.options.map(o=>({id:o.id,title:o.title})),selectedIds:selection.spaceIds||[],program:w.program,plan:o?.plan||emptyPlan(),metrics:planMetrics(o?.plan||emptyPlan(),w.program,w.relationships||[])}}
 export function applyStudioActions(project,actions,selection={},{bounded=true,allocateId=newId}={}){if(!Array.isArray(actions)||actions.length>10)throw Error('一次最多执行10项设计操作。');const next=prepareStudio(project,allocateId),w=next.workflow;let o=studioOption(next,selection.optionId);if(selection.optionId&&!w.options.some(o=>o.id===selection.optionId))throw Error('目标方案已经改变，请重新选择。');o.plan??=emptyPlan();const messages=[],created=[],changedIds=[];let optionId=o.id;
-for(const action of actions){if(!action||(!STUDIO_ACTIONS.includes(action.type)&&!['add_polygon','move_vertex','draw_stroke','stroke_to_space','move_stroke','delete_stroke','set_underlay','remove_underlay','set_edge_length','save_viewpoint','remove_viewpoint','upsert_requirement','place_requirement','assign_requirement','record_choice','shape_mass'].includes(action.type)))throw Error('助手请求了不支持的操作。');const t=action.type,plan=o.plan;const resolve=()=>{const id=action.targetId||((selection.spaceIds||[]).length===1?selection.spaceIds[0]:'');const s=plan.spaces.find(s=>s.id===id);if(!s)throw Error('请先选中要修改的空间，或明确它的名称。');return s};
+for(const action of actions){if(!action||(!STUDIO_ACTIONS.includes(action.type)&&!['add_polygon','move_vertex','draw_stroke','stroke_to_space','move_stroke','delete_stroke','set_underlay','remove_underlay','set_edge_length','save_viewpoint','remove_viewpoint','upsert_requirement','place_requirement','assign_requirement','record_choice','shape_mass','move_base_vertex'].includes(action.type)))throw Error('助手请求了不支持的操作。');const t=action.type,plan=o.plan;const resolve=()=>{const id=action.targetId||((selection.spaceIds||[]).length===1?selection.spaceIds[0]:'');const s=plan.spaces.find(s=>s.id===id);if(!s)throw Error('请先选中要修改的空间，或明确它的名称。');return s};
 if(t==='save_viewpoint'){
   o.viewpoints=validateViewpoints([...(o.viewpoints||[]),action.viewpoint]);
   messages.push('保存了视角');
@@ -182,11 +182,21 @@ else if(t==='set_edge_length'){
 }
 else if(t==='shape_mass'){
   const space=resolve();
-  if(draftKey(space)!==action.expected)throw Error('体块已被修改，请重新捏形。');
+  if(draftKey(space)!==action.expected)throw Error('体块已被修改，请重新选择。');
   const mass=action.mass===null?null:validateMass(action.mass,space);
   if(mass)space.mass=mass;else delete space.mass;
   changedIds.push(space.id);
-  messages.push('更新了自由曲面');
+  messages.push(mass?'更新了曲面':'已改为直墙');
+}
+else if(t==='move_base_vertex'){
+  const space=resolve();
+  if(draftKey(space)!==action.expected)throw Error('体块已被修改，请重新拖动角点。');
+  const next=moveBaseVertex(space,action.vertexIndex,action.point,plan);
+  if(next!==space){
+    plan.spaces[plan.spaces.indexOf(space)]=next;
+    changedIds.push(space.id);
+    messages.push('调整了底面角点，面积 '+round(areaOf(next))+'㎡');
+  }
 }
 else if(t==='update_space'||t==='move_vertex'){
   const s=resolve();

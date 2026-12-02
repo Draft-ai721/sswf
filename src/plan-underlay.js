@@ -47,6 +47,8 @@ export function createPlanUnderlay({project, option, ensure, mutate, upload, ren
       <a href="/api/files/${u.sourceFileId}?preview=1" target="_blank" rel="noopener">查看原件</a>
       <p>${mode==='calibrate'?'在底图上点两个已知距离的位置，已选 '+points.length+' 点':mode==='move'?'在画布拖动底图，松开后保存位置':'底图已'+(u.locked?'锁定':'解锁')}</p>
       <button type="button" data-action="studio-underlay-calibrate">两点定标</button>
+      <button type="button" data-action="studio-trace-skill">底图转体块</button>
+      ${u.calibrationMeters?`<small>已按 ${u.calibrationMeters} m 定标</small>`:'<small>转体块前可用已知长度定标。</small>'}
       <button type="button" data-action="studio-underlay-move" ${u.locked?'disabled':''}>移动底图</button>
       <button type="button" data-action="studio-underlay-cancel">完成 / 取消操作</button>
       ${points.length===2?'<form id="studio-underlay-scale"><label>两点实际距离 / m<input name="meters" type="number" min="0.001" max="10000" step="any" required></label><button type="submit">应用比例并锁定</button></form>':''}

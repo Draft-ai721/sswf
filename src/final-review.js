@@ -6,6 +6,7 @@ import {finalImportFields,finalMaterialSpecs,finalNextStep} from './final-import
 import {hasReviewDrawing} from './review-drawing-compare.js';
 import {extractReviewPdf,reviewCover} from './studio-pdf.js';
 import {revisionBase} from './concept-room.js';
+import {finalHouseMarkup} from './review-house-plan.js';
 import {finalDrawing} from './final-drawing.js';
 
 import {reviewEndpoint} from './classroom-links.js';
@@ -152,17 +153,19 @@ function teacherInbox(tab,rows,invitations,searchTerm){
 }
 export function finalDesk(room,{selected,tab,material,aiBusy,pdfPage,comparison,loading}) {
   const work=room.version.snapshot, owner=room.role==='owner'&&!room.trashedAt, reviewer=room.role==='reviewer', canComment=reviewer||room.role==='peer';
-  const file=work.files.find(f=>f.id===selected)||work.files[0];
+  const houseView=selected==='house-plan'&&room.housePlan;
+  const file=houseView?null:work.files.find(f=>f.id===selected)||work.files[0];
   const drawing=work.drawing;
   const retry=file?.type==='skp'&&file.conversion?.status!=='ready'?`<p class="muted">${esc(MODEL_STATUS[file.conversion?.status]||'等待转换')}</p>
     ${owner?`<button class="btn secondary" data-action="room-final-convert" data-id="${esc(file.id)}">转换 / 重试模型</button><output id="final-conversion-status" aria-live="polite"></output>`:''}`:'';
   const base=revisionBase(room),version=room.version;
   const drawingView=selected==='axon'?'axon':'plan';
-  const evidence=drawing ? `<div data-frozen-drawing="${drawingView}">${finalDrawing(drawing,drawingView,room.comments)}</div>` : file?.type==='pdf'?pdfSheet(room,file,pdfPage,base):file?material(room,file):'';
+  const evidence=houseView?finalHouseMarkup(room,canComment):drawing ? `<div data-frozen-drawing="${drawingView}">${finalDrawing(drawing,drawingView,room.comments)}</div>` : file?.type==='pdf'?pdfSheet(room,file,pdfPage,base):file?material(room,file):'';
   const tabs=drawing?[['plan','平面'],['axon','体块']]:work.files.map(f=>[f.id,f.name]);
-  const active=drawing?(selected==='axon'?'axon':'plan'):file?.id;
+  if(room.housePlan)tabs.push(['house-plan','户型设计器']);
+  const active=houseView?'house-plan':drawing?(selected==='axon'?'axon':'plan'):file?.id;
   const comments=room.comments.map(c=>`<article class="evaluation"><small>${esc(c.authorName||c.author)} · ${esc(c.author)} · ${esc(c.status)}</small>
-    <button class="location" data-action="room-locate" data-id="${esc(c.id)}">${esc(work.files.find(f=>f.id===c.source)?.name||(c.source==='drawing'?(c.drawingPoint?.view==='axon'?'体块':'平面'):'整件作品'))}${c.imagePoint?.page?' · 第 '+c.imagePoint.page+' 页':''} ↗</button><p>${esc(c.text)}</p>${c.task?`<p>${esc(c.task)}</p>`:''}
+    <button class="location" data-action="room-locate" data-id="${esc(c.id)}">${esc(work.files.find(f=>f.id===c.source)?.name||(c.source==='house-plan'?'户型设计器':c.source==='drawing'?(c.drawingPoint?.view==='axon'?'体块':'平面'):'整件作品'))}${c.imagePoint?.page?' · 第 '+c.imagePoint.page+' 页':''} ↗</button><p>${esc(c.text)}</p>${c.task?`<p>${esc(c.task)}</p>`:''}
     ${c.replies.map(r=>`<blockquote>${esc(r.text)}${r.responseVersionId?`<button class="btn text" data-action="room-final-locate-reply" data-id="${esc(c.id)}" data-reply="${esc(r.id)}">打开关联改稿 ↗</button>`:''}${(r.files||[]).map(f=>`<a href="${base}/files/${f.id}" target="_blank" rel="noopener">补交 · ${esc(f.name)} ↗</a>`).join('')}</blockquote>`).join('')}
     ${owner?`<button class="btn text" data-action="room-reply" data-id="${c.id}">回应与补交</button>`:c.canResolve&&c.status==='待复核'?`<button class="btn text" data-action="room-resolve" data-id="${c.id}" data-status="已完成">复核完成</button>`:''}</article>`).join('');
   const rubric=v=>v.rubric?.criteria?.some(row=>row.note||row.score!==null)?`<dl class="review-rubric-summary">${v.rubric.criteria.filter(row=>row.note||row.score!==null)
@@ -188,6 +191,7 @@ export function finalDesk(room,{selected,tab,material,aiBusy,pdfPage,comparison,
   return `<section class="final-desk"><a class="back-link" href="${room.classroom?'#/classroom/'+esc(room.classroom.id)+'/'+esc(room.classroom.taskId):'#/finals'}">← ${room.classroom?'课程任务':'作品评阅'}</a><div class="work-heading"><h1>${esc(room.title)}</h1>${owner?'<button class="btn secondary" data-action="room-final-invite">邀请老师</button>':''}</div>
     ${room.trashedAt?'<p>作品在回收站。<a href="#/finals/trash">前往回收站恢复</a></p>':''}
     <div class="final-version-strip row"><label>作品版本 <select id="room-final-version" ${loading?'disabled':''}>${room.versions.map(v=>`<option value="${esc(v.id)}" ${v.id===version.id?'selected':''}>V${v.number} · ${esc(v.label)}</option>`).join('')}</select></label>
+    ${owner&&!room.housePlan?'<button class="btn secondary" data-action="room-house-setup">制作户型设计器</button>':''}
     ${owner&&version.id===room.latestVersionId?'<button class="btn primary" data-action="room-final-revise">提交修订版</button>':''}
     ${room.versions.length>1&&(drawing||hasReviewDrawing(work.files))?'<button class="btn secondary" data-action="room-compare-drawings">对照图纸</button>':''}<button class="btn secondary" data-action="room-export">导出此版</button>${loading?'<span role="status">正在读取版本…</span>':''}</div>
     ${room.course?.id?`<p class="final-focus">${esc(room.course.name)}${room.course.deadline?' · 截止 '+esc(room.course.deadline):''}</p>`:''}

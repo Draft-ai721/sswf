@@ -2,7 +2,7 @@ import {areaOf, boundsOf, edgeDistance, footprintOf, interiorPointOf, isPolygon,
 export {areaOf, edgeDistance, round};
 import {validateUnderlay,underlaySvg} from './plan-underlay.js';
 import {validateStrokes} from './plan-geometry.js';
-import {massControlPoints,massFaces,massRing,validateMass} from './mass-geometry.js';
+import {massFaces,massRing,validateMass} from './mass-geometry.js';
 import {requirementAreas} from './program-requirements.js';
 export const PLAN_LINEAGE_HEADER='X-Plan-Lineage';
 
@@ -182,17 +182,14 @@ export function axonProjection(camera={}) {
     80+Math.SQRT2*9*Math.sin(pitch)*(x*Math.sin(yaw)+y*Math.cos(yaw))-z*axonHeightScale(camera)];
 }
 export function axonHeightScale(camera={}) {return AXON_HEIGHT_SCALE*Math.cos(camera.pitch??Math.PI/6)/Math.cos(Math.PI/6)}
-const project=axonProjection();
-const pol = points => points.map(p => project(...p).map(round).join(',')).join(' ');
-
-export function axonFaces(space, program, {interactive=false, selected='',camera,sculpt=false,layer='',locked=[]}={}) {
+export function axonFaces(space, program, {interactive=false,selected='',camera}={}) {
   const project=axonProjection(camera),pol=points=>points.map(p=>project(...p).map(round).join(',')).join(' ');
   const points = footprintOf(space);
   const index = program.findIndex(p=>p.id===space.programId);
   const color = PLAN_COLORS[Math.max(0,index)%PLAN_COLORS.length], h = space.height;
   const label = esc(space.label||program[index]?.name||'空间');
   const active=interactive&&selected===space.id;
-  if(space.mass||sculpt){
+  if(space.mass){
     const yaw=camera?.yaw??Math.PI/4,pitch=camera?.pitch??Math.PI/6;
     const distance=p=>Math.cos(pitch)*(p[0]*Math.sin(yaw)+p[1]*Math.cos(yaw))+p[2]*Math.sin(pitch);
     const visible=massFaces(space).map(face=>{
@@ -201,26 +198,18 @@ export function axonFaces(space, program, {interactive=false, selected='',camera
       const winding=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
       return {...face,winding,order:face.points.reduce((sum,p)=>sum+distance(p),0)/face.points.length};
     }).filter(face=>face.winding>-.0001).sort((a,b)=>a.order-b.order);
-    const controls=new Set();
+    let roofFocusable=interactive;
     const polygons=visible.map(face=>{
       const [a,b,c]=face.points;
       const u=b.map((value,i)=>value-a[i]),v=c.map((value,i)=>value-a[i]);
       const normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
       const shade=.88+((normal[2]*.15-normal[0]*.13+normal[1]*.12)/(Math.hypot(...normal)||1));
-      const direction=face.axis.join(',');
-      const labelShape=face.roof?'屋面':'侧墙';
-      const focus=interactive&&!controls.has(direction)?`tabindex="0" aria-label="${label} ${labelShape}"`:'';
-      controls.add(direction);
-      const selector=sculpt?`data-sculpt="${esc(space.id)}" data-source-point="${face.point.join(',')}" data-mass-axis="${direction}" ${focus}`:
-        interactive&&face.roof?`data-roof="${esc(space.id)}" ${focus}`:'';
-      return `<polygon points="${pol(face.points)}" fill="${color}" stroke="${color}" stroke-width=".45" style="filter:brightness(${shade})" ${selector}/>`;
+      const selector=interactive&&face.roof?`data-roof="${esc(space.id)}"`:'';
+      const focus=roofFocusable&&face.roof?`tabindex="0" aria-label="${label} 高度基准"`:'';
+      if(face.roof)roofFocusable=false;
+      return `<polygon points="${pol(face.points)}" fill="${color}" stroke="${color}" stroke-width=".45" style="filter:brightness(${shade})" ${selector} ${focus}/>`;
     }).join('');
-    const handles=sculpt&&active&&layer!==''?massControlPoints(space).filter(row=>Math.floor(row.index/16)===Number(layer)).map(row=>{
-      const [x,y]=project(...row.position),fixed=locked.includes(row.index);
-      return `<circle cx="${round(x)}" cy="${round(y)}" r="3.1" fill="${fixed?'#a64b27':'#2c6893'}" stroke="white" stroke-width=".8"
-        data-sculpt="${esc(space.id)}" data-cage-point="${row.index}" data-source-point="${row.source.join(',')}" data-mass-axis="${layer==='0'?'1,0,0':'0,0,1'}" tabindex="0" aria-label="${label} 控制点 ${row.index+1}${fixed?'，已固定':''}"/>`;
-    }).join(''):'';
-    return `${polygons}${handles}<title>${label} · 高度基准 ${h} m</title>`;
+    return `${polygons}<title>${label} · 高度基准 ${h} m</title>`;
   }
   const winding = points.reduce((sum,[x,y],i)=>{
     const [nx,ny]=points[(i+1)%points.length];
@@ -235,6 +224,19 @@ export function axonFaces(space, program, {interactive=false, selected='',camera
   return `${sides}<polygon points="${pol(boundary.map(p=>[...p,h]))}" fill="${color}" ${handle} ${active?'stroke="#365f7e" stroke-width="1.6"':''}/>
     ${active?`<text x="${cx}" y="${cy}" text-anchor="middle" pointer-events="none" fill="#254537" stroke="none" font-size="8">${h} m</text>`:''}
     <title>${label} · 高 ${h} m</title>`;
+}
+
+export function axonBaseHandles(space,camera) {
+  if (!space || space.mass) return '';
+  const project=axonProjection(camera);
+  const points=footprintOf(space).map(vertex=>project(...vertex).map(round));
+  const handles=points.map(([x,y],index)=>`<g class="axon-base-handle" data-base-vertex="${index}" tabindex="0"
+      role="button" aria-label="底面角点 ${index+1}，可用方向键移动">
+    <circle cx="${x}" cy="${y}" r="5" fill="transparent" stroke="transparent" stroke-width="16" vector-effect="non-scaling-stroke"/>
+    <circle class="axon-base-dot" cx="${x}" cy="${y}" r="4" vector-effect="non-scaling-stroke"/>
+  </g>`).join('');
+  return `<g data-axon-base="${esc(space.id)}"><polygon class="axon-base-outline"
+    points="${points.map(point=>point.join(',')).join(' ')}" vector-effect="non-scaling-stroke"/>${handles}</g>`;
 }
 
 export function axonViewBox(plans,camera){
@@ -266,5 +268,5 @@ export function axonSvg(plan, program = [], options={}) {
   const viewBox=options.viewBox||axonViewBox([plan],options.camera);
   const shapes = solids.map(({space})=>
     `<g stroke="#7c8f72" stroke-width=".6" ${options.interactive?`data-solid="${esc(space.id)}"`:''}>${axonFaces(space,program,options)}</g>`).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" class="sp-plan-svg" viewBox="${viewBox}" role="img" aria-label="空间概念体块预览"><polygon points="${pol(ground)}" fill="#edf1e7" stroke="#bac9ae"/>${shapes}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="sp-plan-svg" viewBox="${viewBox}" role="img" aria-label="空间概念体块预览"><polygon points="${pol(ground)}" fill="#edf1e7" stroke="#bac9ae"/>${shapes}${options.editBase?axonBaseHandles(plan.spaces.find(space=>space.id===options.selected),options.camera):''}</svg>`;
 }

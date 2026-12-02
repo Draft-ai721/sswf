@@ -32,3 +32,28 @@ assert.equal((await call('/api/ai/runs/action-run/apply','POST',{proposalId:copy
 state=applied.state;tag=applied.etag;assert.equal(state.projects[0].workflow.options[0].plan.spaces.length,1);assert.equal(applied.assistantResult.createdIds.length,1);assert.equal((await good('/api/ai/runs/action-run/apply','POST',{proposalId:actionPreview.proposalId},{'If-Match':savedTag})).alreadyApplied,true);assert.equal(state.projects[0].workflow.assistantLog.length,1);await good('/api/ai/generate','POST',input('stale-run'),{'If-Match':tag});const stalePreview=await preview('stale-run');
 state.projects[0].name='手动改名';tag=(await good('/api/state','PUT',state,{'If-Match':tag})).etag;
 const stale=await call('/api/ai/runs/stale-run/apply','POST',{proposalId:stalePreview.proposalId},{'If-Match':tag});assert.equal(stale.status,409);assert.equal((await stale.json()).code,'source_changed');mode='clarify';assert.equal((await good('/api/ai/generate','POST',input('clarify-run'),{'If-Match':tag})).run.output.actions.length,0);mode='failure';const failure=await call('/api/ai/generate','POST',input('failed-run'),{'If-Match':tag});assert.ok(!failure.ok);assert.equal(calls,4);assert.equal((await good('/api/state')).state.projects[0].name,'手动改名');assert.equal((await call('/api/ai/runs/action-run','GET',undefined,{cookie:''})).status,401)}finally{globalThis.fetch=original;if(app)await app.close();await rm(dir,{recursive:true,force:true})}});
+
+test('Concept skill rejects guesses cited as documents and invalid or duplicate geometry',()=>{
+  const project=blank();
+  const selection={optionId:studioOption(project).id,spaceIds:[]};
+  const sources=[
+    {id:'request',text:'比较庭院和步道'},
+    {id:'unread-pdf',readStatus:'list-only'}
+  ];
+  const draft=(x,width=5)=>({
+    title:'阅览区 '+x,strategy:'留出活动场地',circulation:'经南侧入口到达阅览区',
+    sourceIds:['request'],assumptions:['入口方向待核实'],checks:[],
+    spaces:[{name:'阅览区',programId:'',x,y:1,width,depth:4,height:3}]
+  });
+  const verify=alternatives=>validateOutput({message:'两套草稿',alternatives,questions:[]},
+    'concept',sources,{studioProject:project,assistantSelection:selection});
+  assert.equal(verify([draft(1),draft(7,6)]).alternatives.length,2);
+  assert.throws(()=>verify([draft(1),draft(7)]),/相同的空间布局/);
+  assert.throws(()=>verify([draft(1),draft(29)]),/画布检查/);
+  assert.throws(()=>verify([draft(1),{...draft(7),sourceIds:['unread-pdf']}]),/未读取的材料/);
+  const overlapping=draft(7);
+  overlapping.spaces.push({...overlapping.spaces[0],x:8});
+  assert.throws(()=>verify([draft(1),overlapping]),/重叠空间/);
+  assert.equal(project.workflow.options.length,1);
+  assert.equal(project.workflow.program.length,0);
+});

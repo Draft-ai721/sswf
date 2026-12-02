@@ -59,3 +59,42 @@ export function draftPreviewMarkup({preview,mode,run,stale,busy}){
     </div>
   </section>`;
 }
+
+export function conceptPreviewMarkup({choices,run,mode,stale,busy}){
+  const plans=choices.map(({preview})=>preview.option.plan);
+  const box=mode==='plan'?planViewBox(plans):axonViewBox(plans);
+  const sources=new Map(run.sources.map(source=>[source.id,source.label]));
+  return `<section class="studio-comparison studio-concept-preview" data-concept-preview aria-label="概念草稿对照">
+    <div class="studio-compare-controls">
+      <h2>比较两套概念草稿</h2>
+      <button type="button" data-action="studio-concept-view" data-value="plan" aria-pressed="${mode==='plan'}">平面</button>
+      <button type="button" data-action="studio-concept-view" data-value="axon" aria-pressed="${mode==='axon'}">体块</button>
+      <button type="button" data-action="studio-discard-preview" ${busy?'disabled':''}>返回画布</button>
+    </div>
+    ${stale?'<p role="status">工作稿已变化，请基于当前方案重新生成。</p>':''}
+    <div class="studio-comparison-panes">
+    ${choices.map(({preview},index)=>{
+      const {option,program,metrics,estimatedNames}=preview;
+      const {strategy,circulation,sourceIds,assumptions,checks}=run.output.alternatives[index];
+      const drawing=mode==='plan'
+        ? planSvg(option.plan,program,{viewBox:box,scope:'concept-draft-'+index})
+        : axonSvg(option.plan,program,{viewBox:box});
+      const unresolved=metrics.rules.filter(rule=>rule.passed!==true).length;
+      return `<figure>
+        <figcaption>${esc(option.title)}</figcaption>
+        ${drawing}
+        <p>${figures(metrics)}</p>
+        <p>${esc(strategy)}</p><p><b>主要流线</b> ${esc(circulation)}</p>
+        <p><b>依据</b> ${esc(sourceIds.map(id=>sources.get(id)).join('、'))}</p>
+        ${metrics.missing||metrics.excess?`<p>对照功能清单，少 ${metrics.missing} 个空间，多 ${metrics.excess} 个空间。</p>`:''}
+        ${unresolved?`<p>${unresolved} 条空间关系待核对。</p>`:''}
+        ${estimatedNames.length?`<p><b>估算功能</b> ${esc(estimatedNames.join('、'))}</p>`:''}
+        ${assumptions.length?`<p><b>假设</b> ${esc(assumptions.join('。'))}</p>`:''}
+        ${checks.length?`<p><b>待核对</b> ${esc(checks.join('。'))}</p>`:''}
+        <div class="studio-preview-actions"><button type="button" data-action="studio-accept-concept" data-value="${index}" ${stale||busy?'disabled':''}>保存为新方案</button></div>
+      </figure>`;
+    }).join('')}
+    </div>
+    ${run.output.questions.length?`<p><b>待决定</b> ${esc(run.output.questions.join('。'))}</p>`:''}
+  </section>`;
+}

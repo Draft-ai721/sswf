@@ -11,6 +11,7 @@ WORKDIR /app
 COPY --from=build /app/dist/public ./dist/public
 COPY --from=build /app/server ./server
 COPY --from=build /app/worker ./worker
+COPY --from=build /app/vendor/house-plan-designer ./vendor/house-plan-designer
 COPY --from=build /app/shared ./shared
 COPY --from=build /app/package.json ./package.json
 EXPOSE 3000

@@ -7,10 +7,13 @@ export function validateUnderlay(value) {
       !finite(value.width, 1, 20000) || !finite(value.height, 1, 20000) ||
       !finite(value.x, -10000, 10000) || !finite(value.y, -10000, 10000) ||
       !finite(value.scale, .000001, 1000) || !finite(value.rotation, -180, 180) ||
-      !finite(value.opacity, 0, 1) || typeof value.locked !== 'boolean') {
+      !finite(value.opacity, 0, 1) || typeof value.locked !== 'boolean' ||
+      value.calibrationMeters!==undefined&&!finite(value.calibrationMeters,.001,10000)) {
     throw Error('底图位置、比例或文件信息无效。');
   }
-  return Object.fromEntries(['fileId','sourceFileId','page','width','height','x','y','scale','rotation','opacity','locked'].map(key => [key, value[key]]));
+  const result=Object.fromEntries(['fileId','sourceFileId','page','width','height','x','y','scale','rotation','opacity','locked'].map(key => [key, value[key]]));
+  if(value.calibrationMeters!==undefined)result.calibrationMeters=value.calibrationMeters;
+  return result;
 }
 
 export function calibrateUnderlay(underlay, first, second, meters) {
@@ -24,7 +27,8 @@ export function calibrateUnderlay(underlay, first, second, meters) {
   return validateUnderlay({...underlay,
     x: first[0] + (underlay.x - first[0]) * factor,
     y: first[1] + (underlay.y - first[1]) * factor,
-    scale: underlay.scale * factor
+    scale: underlay.scale * factor,
+    calibrationMeters: meters
   });
 }
 

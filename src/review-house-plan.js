@@ -1,0 +1,113 @@
+import {esc} from './materials.js';
+import {reviewEndpoint} from './classroom-links.js';
+import {readRequirementPage} from './studio-pdf.js';
+
+export const houseEndpoint=room=>reviewEndpoint(room.id)+'/versions/'+room.version.id+'/house-plan';
+
+export function houseSetupFields(room,selected,pdfPage,status){
+  const files=room.version.snapshot.files.filter(file=>['pdf','jpg','png'].includes(file.type));
+  const source=files.find(file=>file.id===selected)||files[0];
+  const configured=status.configured&&status.authorized&&status.supportsVision;
+  return `${source&&configured?`<form id="room-house-ai-form" class="submission-fields" data-version="${esc(room.version.id)}">
+    <label>本版户型图<select name="fileId" required>${files.map(file=>`<option value="${esc(file.id)}" ${file.id===source.id?'selected':''}>
+      ${esc(file.name)}</option>`).join('')}</select></label>
+    <label>PDF 页码<input name="page" type="number" min="1" max="2000" value="${source.id===selected&&source.type==='pdf'?pdfPage:1}" required>
+      <small>图片使用整张原图。请选择只包含一套户型的 PDF 页。</small></label>
+    <label>已知尺寸或层高（选填）<textarea name="reference" rows="2" maxlength="700" placeholder="例如，客厅开间 4200 毫米，层高 2800 毫米"></textarea></label>
+    <button class="btn primary" type="submit">用站点 AI 生成预览</button><output aria-live="polite"></output>
+  </form>`:`<p>${source?'自动识别需要启用支持图像的站点 AI。':'可在修订版中提交户型图片或 PDF，用于 AI 识别。'}</p>`}
+  <details ${!source||!configured?'open':''}><summary>导入已有 HouseSpec</summary>
+    <form id="room-house-import-form" class="submission-fields" data-version="${esc(room.version.id)}">
+      <label>选择户型数据<input type="file" name="spec" accept=".json,application/json" required>
+        <small>可导入 house-plan-designer 生成的 HouseSpec JSON，限 180 KB。</small></label>
+      <button type="submit" class="btn secondary">预览户型数据</button><output aria-live="polite"></output>
+    </form>
+  </details>`;
+}
+
+export async function houseDraftFromForm(form,room,etag,api){
+  const output=form.querySelector('output');
+  const data=new FormData(form);
+  if(form.id==='room-house-import-form'){
+    const file=data.get('spec');
+    if(!file?.size||file.size>180*1024||!/\.json$/i.test(file.name))throw Error('请选择不超过 180 KB 的 HouseSpec JSON。');
+    let spec;
+    try{spec=JSON.parse((await file.text()).replace(/^\uFEFF/,''));}
+    catch{throw Error('无法读取 HouseSpec JSON，请检查文件。');}
+    if(!form.isConnected)return null;
+    const response=await api(houseEndpoint(room)+'/draft',{method:'POST',body:JSON.stringify({spec})});
+    return response.draft;
+  }
+  const file=room.version.snapshot.files.find(file=>file.id===data.get('fileId'));
+  if(!file)throw Error('请选择此提交版本的户型图。');
+  const page=file.type==='pdf'?Number(data.get('page')):1;
+  const reference=String(data.get('reference')||'').trim();
+  let pageImage;
+  if(file.type==='pdf'){
+    output.textContent='正在读取所选 PDF 页…';
+    const url=reviewEndpoint(room.id)+'/versions/'+room.version.id+'/files/'+file.id;
+    const {canvas}=await readRequirementPage(url,page);
+    pageImage=canvas.toDataURL('image/jpeg',.86);
+    if(pageImage.length>850000)pageImage=canvas.toDataURL('image/jpeg',.62);
+    if(pageImage.length>850000)throw Error('此页图像过大。请裁出户型区域作为图片提交。');
+  }
+  if(!form.isConnected)return null;
+  const scope=JSON.stringify([file.id,page,reference]);
+  if(form.houseScope!==scope){form.houseScope=scope;form.houseRequest=crypto.randomUUID();}
+  output.textContent='AI 正在识别墙体、门窗和房间…';
+  try{
+    const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':etag},body:JSON.stringify({
+      kind:'house-plan',requestId:form.houseRequest,projectId:'final-'+room.id,finalRoomId:room.id,
+      submissionVersionId:room.version.id,houseSource:{fileId:file.id,page,reference,pageImage}
+    })});
+    if(run.status==='running')throw Error('生成仍在处理，稍后再次检查。');
+    if(run.status!=='succeeded'){form.houseRequest=crypto.randomUUID();throw Error(run.error||'生成未完成，请重试。');}
+    const {spec,notes,scaleEstimated,heightEstimated}=run.output;
+    return {id:run.id,name:spec.name,floors:spec.floors?.length||1,notes,scaleEstimated,heightEstimated,
+      source:{kind:'ai',...run.houseSource}};
+  }catch(error){
+    if(error.status&&error.status!==409)form.houseRequest=crypto.randomUUID();
+    throw error;
+  }
+}
+
+const frame=(url,name)=>`<iframe class="house-plan-frame" title="${esc(name)}" src="${esc(url)}"
+  sandbox="allow-scripts allow-downloads" referrerpolicy="no-referrer"></iframe>`;
+
+function houseSourceMarkup(room,house){
+  if(house.source.kind!=='ai')return '<p>作者导入的 HouseSpec。</p>';
+  const source=house.source,href=reviewEndpoint(room.id)+'/versions/'+room.version.id+'/files/'+source.fileId+
+    (source.type==='pdf'?'#page='+source.page:'');
+  return `<p>AI 根据本版图纸生成 · <a href="${esc(href)}" target="_blank" rel="noopener">${esc(source.filename)}
+    ${source.type==='pdf'?' · 第 '+source.page+' 页':''}</a>${source.reference?' · '+esc(source.reference):''}</p>`;
+}
+
+function checks(house){
+  const items=[...(house.scaleEstimated?['比例来自图面估读，需核对尺寸。']:[]),
+    ...(house.heightEstimated?['层高采用估值。']:[]),...house.notes];
+  return items.length?`<details><summary>待核对事项</summary><ul>${items.map(item=>`<li>${esc(item)}</li>`).join('')}</ul></details>`:'';
+}
+
+export function draftHouseMarkup(room,draft){
+  return `<div class="review-house-plan" data-house-preview>${houseSourceMarkup(room,draft)}${checks(draft)}
+    ${frame(houseEndpoint(room)+'/view?draft='+encodeURIComponent(draft.id),draft.name)}
+    <form id="room-house-publish-form" class="modal-actions" data-version="${esc(room.version.id)}">
+      <input type="hidden" name="draftId" value="${esc(draft.id)}">
+      <button type="button" class="btn secondary" data-action="room-house-setup">重新选择</button>
+      <button class="btn primary" type="submit">确认并挂载到 V${room.version.number}</button>
+      <output aria-live="polite"></output>
+    </form></div>`;
+}
+
+export function finalHouseMarkup(room,canComment){
+  const house=room.housePlan,base=houseEndpoint(room);
+  return `<section class="review-house-plan" data-review-house>
+    <div class="row between"><h2>${esc(house.name)}</h2><div class="row">
+      <a class="btn secondary" href="${base}/view" target="_blank" rel="noopener">单独打开</a>
+      <a class="btn secondary" href="${base}/download" download>下载独立设计器</a></div></div>
+    <p>V${room.version.number} · ${house.floors} 层 · 页面内的调整仅用于查看。</p>
+    ${houseSourceMarkup(room,house)}${checks(house)}
+    ${frame(base+'/view',house.name)}
+    ${canComment?'<button class="btn text" type="button" data-action="room-comment" data-id="house-plan">对户型设计器添加意见</button>':''}
+  </section>`;
+}
