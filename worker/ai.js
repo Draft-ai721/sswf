@@ -303,7 +303,10 @@ let prepared,thread={};if(data.kind==='followup'){
      }
    }catch(error){throw new AiError(error.message,400,'house_source_unreadable')}
    const houseSourceId='house-drawing',label=filename+(type==='pdf'?' · 第 '+page+' 页':'');
-   const sources=[{id:houseSourceId,label,fileId,page,readStatus:'content',text:type==='pdf'?'浏览器从所选 PDF 页渲染的图像。':'提交版本中的原始户型图片。'}];
+   const pdfFile=type==='pdf'?finalSnapshot.snapshot.files.find(file=>file.id===fileId):null;
+   const pageText=pdfFile?.pdfPages?.find(item=>item.page===page)?.text?.trim().slice(0,4000);
+   const text=pdfFile?'浏览器从所选 PDF 页渲染的图像。'+(pageText?'同页可选文字如下，数字须与图中所在位置核对。\n'+pageText:''):'提交版本中的原始户型图片。';
+   const sources=[{id:houseSourceId,label,fileId,page,readStatus:'content',text}];
    if(reference)sources.push({id:'house-user-reference',label:'作者提供的尺寸条件',text:reference});
    thread.houseSource=houseInput;
    prepared={context:{projectId:p.id,projectName:p.name,houseSourceId,sources},

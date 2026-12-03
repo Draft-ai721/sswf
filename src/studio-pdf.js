@@ -29,7 +29,7 @@ export async function extractTaskText(file){
   return pdfPages.map(row=>'第 '+row.page+' 页\n'+row.text).join('\n\n').slice(0,12000);
 }
 
-export async function readRequirementPage(url,number) {
+export async function readRequirementPage(url,number,{maxEdge=1300,maxScale=2}={}) {
   const lib=await import('./vendor/pdf.mjs');
   lib.GlobalWorkerOptions.workerSrc='/vendor/pdf.worker.mjs';
   const task=lib.getDocument({url,isEvalSupported:false,cMapUrl:'/pdf-cmaps/',
@@ -38,7 +38,7 @@ export async function readRequirementPage(url,number) {
     const pdf=await task.promise;
     if(number<1||number>pdf.numPages)throw Error('这份 PDF 有 '+pdf.numPages+' 页。');
     const page=await pdf.getPage(number), base=page.getViewport({scale:1});
-    const viewport=page.getViewport({scale:Math.min(2,1300/Math.max(base.width,base.height))});
+    const viewport=page.getViewport({scale:Math.min(maxScale,maxEdge/Math.max(base.width,base.height))});
     const canvas=document.createElement('canvas');
     canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
     const [content]=await Promise.all([page.getTextContent(),

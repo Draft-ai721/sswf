@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {renderHousePlan,validateHouseOutput,validateHouseSpec} from '../worker/house-plans.js';
+import {HOUSE_KIND,renderHousePlan,validateHouseOutput,validateHouseSpec} from '../worker/house-plans.js';
+import {callProvider} from '../worker/ai-provider.js';
 
 const walls=[[[0,0],[6000,0]],[[6000,0],[6000,4000]],[[6000,4000],[0,4000]],[[0,4000],[0,0]]]
   .map(([a,b])=>({a,b,t:200,openings:[]}));
@@ -27,7 +28,26 @@ test('HouseSpec generated from AI preserves unknown dimensions and excludes unre
   assert.equal(output.spec.heightFrom,'estimated');
   assert.equal(output.scaleEstimated,true);
   assert.equal(output.spec.rooms[0].area,undefined);
-  assert.throws(()=>validateHouseOutput({...request,walls:[]},context),/未能辨认完整户型/);
+  assert.throws(()=>validateHouseOutput({...request,walls:[],notes:['选中的是项目封面']},context),
+    /未能提取至少三段墙体.*选中的是项目封面/);
+});
+
+test('DeepSeek receives the full-resolution floor plan from the review module',async t=>{
+  const image='data:image/png;base64,iVBORw0KGgo=';
+  t.mock.method(globalThis,'fetch',async (endpoint,options)=>{
+    assert.equal(endpoint,'https://api.deepseek.com/chat/completions');
+    const {messages}=JSON.parse(options.body);
+    assert.deepEqual(messages[1].content.filter(part=>part.type==='image_url'),[
+      {type:'image_url',image_url:{url:image,detail:'high'}}
+    ]);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+      ...spec,heightEstimated:true,scaleEstimated:true,notes:[],furniture:[]
+    })}}]});
+  });
+  const {output}=await callProvider({provider:'deepseek',model:'deepseek-test-vision',key:'mock'},
+    HOUSE_KIND,{houseSourceId:'house-drawing',sources:[{id:'house-drawing'}]},
+    [{type:'input_image',image_url:image,detail:'high'}],response=>response.arrayBuffer());
+  assert.deepEqual(output.spec.walls,walls);
 });
 
 test('Viewer embeds only inert author data and its scripts stay isolated even in the downloaded HTML',async()=>{

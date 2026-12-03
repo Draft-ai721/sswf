@@ -12,7 +12,7 @@ export function houseSetupFields(room,selected,pdfPage,status){
     <label>本版户型图<select name="fileId" required>${files.map(file=>`<option value="${esc(file.id)}" ${file.id===source.id?'selected':''}>
       ${esc(file.name)}</option>`).join('')}</select></label>
     <label>PDF 页码<input name="page" type="number" min="1" max="2000" value="${source.id===selected&&source.type==='pdf'?pdfPage:1}" required>
-      <small>图片使用整张原图。请选择只包含一套户型的 PDF 页。</small></label>
+      <small>图片直接读原图。PDF 请选择包含目标户型的页。没有标注尺寸也可以先生成估算稿。</small></label>
     <label>已知尺寸或层高（选填）<textarea name="reference" rows="2" maxlength="700" placeholder="例如，客厅开间 4200 毫米，层高 2800 毫米"></textarea></label>
     <button class="btn primary" type="submit">用站点 AI 生成预览</button><output aria-live="polite"></output>
   </form>`:`<p>${source?'自动识别需要启用支持图像的站点 AI。':'可在修订版中提交户型图片或 PDF，用于 AI 识别。'}</p>`}
@@ -46,10 +46,13 @@ export async function houseDraftFromForm(form,room,etag,api){
   if(file.type==='pdf'){
     output.textContent='正在读取所选 PDF 页…';
     const url=reviewEndpoint(room.id)+'/versions/'+room.version.id+'/files/'+file.id;
-    const {canvas}=await readRequirementPage(url,page);
-    pageImage=canvas.toDataURL('image/jpeg',.86);
-    if(pageImage.length>850000)pageImage=canvas.toDataURL('image/jpeg',.62);
-    if(pageImage.length>850000)throw Error('此页图像过大。请裁出户型区域作为图片提交。');
+    const {canvas}=await readRequirementPage(url,page,{maxEdge:2400,maxScale:5});
+    pageImage=canvas.toDataURL('image/png');
+    for(const quality of [.95,.87,.78,.68]){
+      if(pageImage.length<=850000)break;
+      pageImage=canvas.toDataURL('image/jpeg',quality);
+    }
+    if(pageImage.length>850000)throw Error('这一页图像内容过多。请裁出包含完整户型的区域，再作为图片提交。');
   }
   if(!form.isConnected)return null;
   const scope=JSON.stringify([file.id,page,reference]);
