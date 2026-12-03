@@ -325,8 +325,23 @@ let prepared,thread={};if(data.kind==='followup'){
      throw new AiError('本次未能读取底图图片，请重新设置底图或调整图像服务。',400,'trace_image_unavailable');
  }Object.assign(prepared.context,thread,{assistantFacts:assistantFacts(p,data.assistantSelection),studioProject:{name:p.name,workflow:{...emptyWorkflow(p),program:p.workflow.program,options:p.workflow.options}}})}const run={id:data.requestId,kind:data.kind,funding:c.managed?'website':c.personal?'personal':'shared',...thread,projectId:p.id,status:'running',provider:c.label,model:c.model,createdAt:now(),fingerprint:await fingerprint(p,state.value.course),sources:prepared.context.sources,views:prepared.views,teachingExample:p.demo===true,usage:null};
 if(!await cas(bucket,runKey,null,run)){const other=await read(bucket,runKey);return retry(other.value)}
-const quotaKey=prefix+(c.managed?'ai/site-quota.json':'ai/quota.json'),siteLease=c.managed?await hash(prefix+run.id):null;let reserved=false,siteReserved=false;try{if(c.managed){await reserveSite(bucket,siteLease,c.siteDailyLimit);siteReserved=true}await reserve(bucket,quotaKey,run.id,c.dailyLimit);reserved=true;if(c.managed)await chargeSite(bucket,siteLease,c.siteDailyLimit);if(!houseTask)await addIndex(bucket,finalRoom?finalReviewIndex(finalRoom.value.ownerPrefix,data.finalRoomId,finalSnapshot.id):prefix+'ai/index/'+p.id+'.json',run,courseReview?prefix:undefined);const result=await callProvider(c,data.assistantSkill===CONCEPT_SKILL?'concept':data.assistantSkill||data.kind,prepared.context,prepared.attachments,limitedBody);const done={...run,status:'succeeded',completedAt:now(),...result};await bucket.put(runKey,JSON.stringify(done),{httpMetadata:{contentType:'application/json'}});return json({run:done});}
-catch(e){const safe=e instanceof AiError?e:new AiError('生成记录暂时无法保存。请查看历史记录，避免重复调用。',503,'storage_error');await bucket.put(runKey,JSON.stringify({...run,status:'failed',completedAt:now(),error:safe.message,errorCode:safe.code}),{httpMetadata:{contentType:'application/json'}});throw safe}finally{try{if(reserved)await release(bucket,quotaKey,run.id)}finally{if(siteReserved)await releaseSite(bucket,siteLease)}}
+const quotaKey=prefix+'ai/quota.json',siteLease=c.managed?await hash(prefix+run.id):null;
+let reserved=false;
+try{
+ if(c.managed){
+  await reserveSite(bucket,siteLease,c.siteDailyLimit);
+ }else{
+  await reserve(bucket,quotaKey,run.id,c.dailyLimit);
+ }
+ reserved=true;
+ if(c.managed)await chargeSite(bucket,siteLease,c.siteDailyLimit);
+ if(!houseTask)await addIndex(bucket,finalRoom?finalReviewIndex(finalRoom.value.ownerPrefix,data.finalRoomId,finalSnapshot.id):prefix+'ai/index/'+p.id+'.json',run,courseReview?prefix:undefined);const result=await callProvider(c,data.assistantSkill===CONCEPT_SKILL?'concept':data.assistantSkill||data.kind,prepared.context,prepared.attachments,limitedBody);const done={...run,status:'succeeded',completedAt:now(),...result};await bucket.put(runKey,JSON.stringify(done),{httpMetadata:{contentType:'application/json'}});return json({run:done});}
+catch(e){const safe=e instanceof AiError?e:new AiError('生成记录暂时无法保存。请查看历史记录，避免重复调用。',503,'storage_error');await bucket.put(runKey,JSON.stringify({...run,status:'failed',completedAt:now(),error:safe.message,errorCode:safe.code}),{httpMetadata:{contentType:'application/json'}});throw safe}finally{
+ if(reserved){
+  if(c.managed)await releaseSite(bucket,siteLease);
+  else await release(bucket,quotaKey,run.id);
+ }
+}
 }
 throw new AiError('接口不存在。',404,'not_found');
 }catch(e){const error=e instanceof AiError?e:new AiError(e instanceof SyntaxError?'请求格式不正确。':'AI 操作暂时无法完成，请稍后重试。',e instanceof SyntaxError?400:500,'ai_error');return json({error:error.message,code:error.code},error.status)}
