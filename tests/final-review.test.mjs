@@ -98,7 +98,10 @@ test('Final AI reviews recover usable evidence and keep failed attempts private'
         {...comment,sourceId:context.sources.find(s=>s.id.startsWith('extracted-')).id,quote:'庭院组织公共空间，',kind:'可直接观察'},
         {...comment,sourceId:'invalid-model-source',title:'无法核对的意见'}
       ]:[comment];
-      const json=JSON.stringify({summary:'请补入口图。',comments});
+      const json=JSON.stringify(modelReply==='variant-list'?{
+        summary:'请补入口图。',strengths:'空间功能已说明。',missingMaterials:'入口详图。',
+        teacherQuestions:Array.from({length:8},(_,i)=>'追问 '+i),comments:comment
+      }:modelReply==='summary-only'?{summary:'先补入口剖面。',comments:'入口关系需要依据。'}:{summary:'请补入口图。',comments});
       const fence=String.fromCharCode(96).repeat(3);
       return Response.json({choices:[{finish_reason:'stop',message:{content:modelReply==='mixed'?fence+'json\n'+json+'\n'+fence:json}}],
         usage:{prompt_tokens:10,completion_tokens:10}});
@@ -125,19 +128,30 @@ test('Final AI reviews recover usable evidence and keep failed attempts private'
     assert.equal(mixed.output.comments[1].quote,'');
     assert.equal(mixed.output.comments[1].kind,'依据不足');
     assert.match(mixed.output.missingMaterials[0],/无法关联/);
+    modelReply='variant-list';
+    const varied=(await good('student','/api/ai/generate','POST',{...data,requestId:'final-ai-varied'},room.etag)).run;
+    assert.deepEqual(varied.output.strengths,['空间功能已说明。']);
+    assert.deepEqual(varied.output.missingMaterials,['入口详图。']);
+    assert.equal(varied.output.teacherQuestions.length,6);
+    assert.equal(varied.output.comments[0].quote,'阅览亭');
+    modelReply='summary-only';
+    const summary=(await good('student','/api/ai/generate','POST',{...data,requestId:'final-ai-summary'},room.etag)).run;
+    assert.equal(summary.output.summary,'先补入口剖面。');
+    assert.deepEqual(summary.output.comments,[]);
+    assert.match(summary.output.missingMaterials[0],/未返回可逐条定位的意见/);
     modelReply='failure';
     const path='/api/review-rooms/'+room.room.id;
     const failure=await call('student','/api/ai/generate','POST',{...data,requestId:'final-ai-failed'},room.etag);
     assert.equal(failure.status,502);
     assert.equal((await failure.json()).code,'provider_error');
     const current=(await good('student',path)).room;
-    assert.equal(current.aiReview.id,mixed.id);
+    assert.equal(current.aiReview.id,summary.id);
     assert.equal(current.aiReviewFailure.code,'provider_error');
     assert.doesNotMatch(JSON.stringify(current.aiReviewFailure),/private detail/);
     const invite=await good('student',path+'/invites','POST',{role:'reviewer',perspective:'教师',email:'teacher@example.test',days:7},room.etag);
     await good('teacher','/api/review-rooms/accept','POST',{token:invite.inviteUrl.split('/invite/')[1]});
     const teacher=(await good('teacher',path)).room;
-    assert.equal(teacher.aiReview.id,mixed.id);
+    assert.equal(teacher.aiReview.id,summary.id);
     assert.equal(teacher.aiReviewFailure,undefined);
   }finally{globalThis.fetch=originalFetch}
 });

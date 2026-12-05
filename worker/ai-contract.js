@@ -14,11 +14,12 @@ export function instructions(kind){return `你是建筑设计课程的共创助�
 function text(s,max=1800){if(typeof s!=='string'||s.length>max)throw Error('AI 返回的文字格式不正确。');return s.trim()}
 function list(x,max,check){if(!Array.isArray(x)||x.length>max)throw Error('AI 返回的列表格式不正确。');return x.map(check)}
 function validateFinalReview(value,sources){
-  if(!Array.isArray(value.comments))throw Error('AI 返回的点评缺少意见列表。');
   const byId=new Map(sources.map(source=>[source.id,source]));
   const clip=(content,max)=>typeof content==='string'?content.trim().slice(0,max):'';
-  const rows=(items,max)=>Array.isArray(items)?items.map(item=>clip(item,max)).filter(Boolean).slice(0,6):[];
-  const comments=value.comments.slice(0,18).flatMap(comment=>{
+  const rows=(items,max)=>(Array.isArray(items)?items:[items]).map(item=>clip(item,max)).filter(Boolean).slice(0,6);
+  const supplied=Array.isArray(value.comments)?value.comments:
+    value.comments&&typeof value.comments==='object'?[value.comments]:[];
+  const comments=supplied.slice(0,18).flatMap(comment=>{
     const source=byId.get(comment?.sourceId);
     const title=clip(comment?.title,120),suggestion=clip(comment?.suggestion,600);
     if(!source||!title||!suggestion||!DIMENSIONS.includes(comment.dimension)||
@@ -35,10 +36,11 @@ function validateFinalReview(value,sources){
       suggestion,question:clip(comment.question,500)}];
   });
   const summary=clip(value.summary,1400);
-  if(value.comments.length&&!comments.length)throw Error('AI 没有返回可定位到本次材料的点评。');
+  if(supplied.length&&!comments.length)throw Error('AI 没有返回可定位到本次材料的点评。');
   if(!summary&&!comments.length)throw Error('AI 未返回可复核的点评。');
   const missingMaterials=rows(value.missingMaterials,600);
-  if(value.comments.length>comments.length)missingMaterials.push('有意见无法关联到有效材料或内容不完整，已省略。');
+  if(supplied.length>comments.length)missingMaterials.push('有意见无法关联到有效材料或内容不完整，已省略。');
+  else if(!Array.isArray(value.comments)&&!comments.length)missingMaterials.push('本次已生成点评概览，模型未返回可逐条定位的意见。');
   return {summary,strengths:rows(value.strengths,500),missingMaterials:missingMaterials.slice(-6),
     teacherQuestions:rows(value.teacherQuestions,500),comments:comments.sort((a,b)=>a.priority-b.priority).slice(0,6)};
 }
