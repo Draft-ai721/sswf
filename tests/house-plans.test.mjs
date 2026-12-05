@@ -32,6 +32,28 @@ test('HouseSpec generated from AI preserves unknown dimensions and excludes unre
     /未能提取至少三段墙体.*选中的是项目封面/);
 });
 
+test('Valid recognized walls still open when the model omits or varies review notes',()=>{
+  const context={houseSourceId:'house-drawing'};
+  const result={...spec,scaleEstimated:false,heightEstimated:false,furniture:[]};
+  const overlong='隔'.repeat(300);
+  const cases=[
+    [undefined,[]],
+    ['  隔墙厚度需要复核。  ',['隔墙厚度需要复核。']],
+    [[null,' ',{text:'核对北侧门窗。'},overlong],['核对北侧门窗。',overlong.slice(0,240)]],
+    [Array.from({length:10},(_,i)=>'待核对 '+i),Array.from({length:8},(_,i)=>'待核对 '+i)]
+  ];
+  for(const [notes,expected] of cases){
+    const output=validateHouseOutput({...result,notes},context);
+    assert.deepEqual(output.spec.walls,walls);
+    assert.deepEqual(output.notes,expected);
+    assert.deepEqual(output.spec.comments.map(note=>note.text),expected);
+  }
+  assert.throws(()=>validateHouseOutput({...result,walls:[]},context),/未能提取至少三段墙体/);
+  const badWalls=structuredClone(walls);
+  badWalls[0].t=0;
+  assert.throws(()=>validateHouseOutput({...result,walls:badWalls},context),/墙中线坐标或墙厚无效/);
+});
+
 test('DeepSeek receives the full-resolution floor plan from the review module',async t=>{
   const image='data:image/png;base64,iVBORw0KGgo=';
   t.mock.method(globalThis,'fetch',async (endpoint,options)=>{
@@ -41,13 +63,14 @@ test('DeepSeek receives the full-resolution floor plan from the review module',a
       {type:'image_url',image_url:{url:image,detail:'high'}}
     ]);
     return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
-      ...spec,heightEstimated:true,scaleEstimated:true,notes:[],furniture:[]
+      ...spec,heightEstimated:true,scaleEstimated:true,furniture:[]
     })}}]});
   });
   const {output}=await callProvider({provider:'deepseek',model:'deepseek-test-vision',key:'mock'},
     HOUSE_KIND,{houseSourceId:'house-drawing',sources:[{id:'house-drawing'}]},
     [{type:'input_image',image_url:image,detail:'high'}],response=>response.arrayBuffer());
   assert.deepEqual(output.spec.walls,walls);
+  assert.deepEqual(output.notes,[]);
 });
 
 test('Viewer embeds only inert author data and its scripts stay isolated even in the downloaded HTML',async()=>{

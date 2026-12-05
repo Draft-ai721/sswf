@@ -25,7 +25,7 @@ export const houseInstructions=[
   '洞口水平墙的 from/to 为全局 x，竖直墙为全局 y，斜墙为从 a 沿墙距离。端点用同一尺度，from < to。门轴按照图上实际开向，into 取开入侧明确点。拿不准设 unsure 或列为待核对。',
   '为每个可识别房间放置一个室内标签点。area 只填图上明确标出的平方米，否则给 null。能认出的常见家具按位置和朝向填，难辨认的列入待核对。',
   '优先采用图纸文字标注和学生明确提供的尺寸。标注缺失使用估算、设 scaleEstimated，notes 记录比例、墙厚及符号的不确定项。没有标注不代表图纸不清楚。采用估算层高时设 heightEstimated。禁止推定承重与施工合规。',
-  '同一页有其他图时优先提取作者指定的目标。图纸并非平面、目标无法确定或连三段墙体都无法辨认时，walls 给空数组，notes 用一句话说明具体原因。门窗、家具或尺寸不明确时保留能辨认的墙，notes 说明待核对项。'
+  '同一页有其他图时优先提取作者指定的目标。图纸并非平面、目标无法确定或连三段墙体都无法辨认时，walls 给空数组，notes 用一句话说明具体原因。门窗、家具或尺寸不明确时保留能辨认的墙，notes 用简短字符串逐项说明，最多 8 条；没有待核对项时填空数组。'
 ].join('\n');
 
 function assert(value,message){
@@ -105,15 +105,18 @@ export function validateHouseSpec(raw){
 }
 
 export function validateHouseOutput(value,context){
-  assert(record(value)&&Array.isArray(value.notes)&&value.notes.length<=8&&value.notes.every(note=>label(note,240)),
-    'AI 未能返回可复核的户型数据。');
-  assert(Array.isArray(value.walls),'AI 返回的墙体字段不完整。');
-  const reason=value.notes[0]?.trim().replace(/\s+/g,' ').slice(0,160);
+  assert(record(value),'AI 返回的户型数据格式无效，请重新生成。');
+  const notes=(Array.isArray(value.notes)?value.notes:[value.notes])
+    .map(note=>record(note)?note.text:note)
+    .filter(note=>typeof note==='string')
+    .map(note=>note.trim().replace(/\s+/g,' ').slice(0,240))
+    .filter(Boolean).slice(0,8);
+  assert(Array.isArray(value.walls),'AI 返回的数据缺少墙体列表，请重新生成。');
+  const reason=notes[0]?.slice(0,160);
   assert(value.walls.length>=3,'AI 未能提取至少三段墙体。请核对选中的图纸或页码。若同页有多张图，可裁出目标户型后重试。'+
     (reason?' 本次识别提示「'+reason+'」。':''));
   assert(typeof value.scaleEstimated==='boolean'&&typeof value.heightEstimated==='boolean'&&
     Array.isArray(value.rooms)&&Array.isArray(value.furniture),'AI 返回的户型字段不完整。');
-  const notes=value.notes.map(note=>note.trim());
   const firstWall=value.walls[0];
   const comments=point(firstWall?.a)?notes.map(text=>({at:firstWall.a,text})):[];
   const spec=validateHouseSpec({
