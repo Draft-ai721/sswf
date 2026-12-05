@@ -7,10 +7,14 @@ export const houseEndpoint=room=>reviewEndpoint(room.id)+'/versions/'+room.versi
 export function houseSetupFields(room,selected,pdfPage,status){
   const files=room.version.snapshot.files.filter(file=>['pdf','jpg','png'].includes(file.type));
   const source=files.find(file=>file.id===selected)||files[0];
-  const configured=status.configured&&status.authorized&&status.supportsVision;
+  const configured=status.configured&&status.authorized&&(status.supportsVision||status.houseAiModel);
   return `${source&&configured?`<form id="room-house-ai-form" class="submission-fields" data-version="${esc(room.version.id)}">
     <label>本版户型图<select name="fileId" required>${files.map(file=>`<option value="${esc(file.id)}" ${file.id===source.id?'selected':''}>
       ${esc(file.name)}</option>`).join('')}</select></label>
+    ${status.houseAiModel?`<label>识图模型<select name="provider">
+      ${status.supportsVision?`<option value="site">${esc(status.providerLabel)} · ${esc(status.model)}</option>`:''}
+      <option value="openai">OpenAI · ${esc(status.houseAiModel)}</option>
+    </select><small>所选图纸将交给选中的模型识别。</small></label>`:''}
     <label>PDF 页码<input name="page" type="number" min="1" max="2000" value="${source.id===selected&&source.type==='pdf'?pdfPage:1}" required>
       <small>图片直接读原图。PDF 请选择包含目标户型的页。没有标注尺寸也可以先生成估算稿。</small></label>
     <label>已知尺寸或层高（选填）<textarea name="reference" rows="2" maxlength="700" placeholder="例如，客厅开间 4200 毫米，层高 2800 毫米"></textarea></label>
@@ -55,19 +59,20 @@ export async function houseDraftFromForm(form,room,etag,api){
     if(pageImage.length>850000)throw Error('这一页图像内容过多。请裁出包含完整户型的区域，再作为图片提交。');
   }
   if(!form.isConnected)return null;
-  const scope=JSON.stringify([file.id,page,reference]);
+  const provider=data.get('provider')==='openai'?'openai':undefined;
+  const scope=JSON.stringify([file.id,page,reference,provider]);
   if(form.houseScope!==scope){form.houseScope=scope;form.houseRequest=crypto.randomUUID();}
   output.textContent='AI 正在识别墙体、门窗和房间…';
   try{
     const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':etag},body:JSON.stringify({
       kind:'house-plan',requestId:form.houseRequest,projectId:'final-'+room.id,finalRoomId:room.id,
-      submissionVersionId:room.version.id,houseSource:{fileId:file.id,page,reference,pageImage}
+      submissionVersionId:room.version.id,houseSource:{fileId:file.id,page,reference,pageImage,provider}
     })});
     if(run.status==='running')throw Error('生成仍在处理，稍后再次检查。');
     if(run.status!=='succeeded'){form.houseRequest=crypto.randomUUID();throw Error(run.error||'生成未完成，请重试。');}
     const {spec,notes,scaleEstimated,heightEstimated}=run.output;
     return {id:run.id,name:spec.name,floors:spec.floors?.length||1,notes,scaleEstimated,heightEstimated,
-      source:{kind:'ai',...run.houseSource}};
+      source:{kind:'ai',...run.houseSource,model:run.model}};
   }catch(error){
     if(error.status&&error.status!==409)form.houseRequest=crypto.randomUUID();
     throw error;
@@ -81,7 +86,7 @@ function houseSourceMarkup(room,house){
   if(house.source.kind!=='ai')return '<p>作者导入的 HouseSpec。</p>';
   const source=house.source,href=reviewEndpoint(room.id)+'/versions/'+room.version.id+'/files/'+source.fileId+
     (source.type==='pdf'?'#page='+source.page:'');
-  return `<p>AI 根据本版图纸生成 · <a href="${esc(href)}" target="_blank" rel="noopener">${esc(source.filename)}
+  return `<p>AI 根据本版图纸生成${source.model?' · '+esc(source.model):''} · <a href="${esc(href)}" target="_blank" rel="noopener">${esc(source.filename)}
     ${source.type==='pdf'?' · 第 '+source.page+' 页':''}</a>${source.reference?' · '+esc(source.reference):''}</p>`;
 }
 

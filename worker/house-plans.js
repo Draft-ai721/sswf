@@ -159,7 +159,7 @@ export async function houseDraft(bucket,room,version,id){
     throw new RoomError('此户型草稿不属于当前提交版本。',404);
   const {spec,notes,scaleEstimated,heightEstimated}=run.output;
   return {id,spec,notes,scaleEstimated,heightEstimated,createdAt:run.completedAt,
-    source:{kind:'ai',...run.houseSource}};
+    source:{kind:'ai',...run.houseSource,model:run.model}};
 }
 
 export async function publishHouse(bucket,room,version,id){

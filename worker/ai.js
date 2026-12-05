@@ -8,7 +8,7 @@ import {previewStudioActions} from '../shared/studio-preview.js';
 import {validateWorkflow} from './workflow-validation.js';
 import {emptyWorkflow,workflowFingerprint,workflowStageText,DESIGN_STAGES,DESIGN_PERSPECTIVES} from '../shared/design-workflow.js';
 import {reserveSite,chargeSite,releaseSite} from './site-ai-quota.js';
-import {aiStatus,resolvedAiConfig,connectionApi} from './ai-connection.js';
+import {aiStatus,resolvedAiConfig,connectionApi,houseVisionConfig} from './ai-connection.js';
 import {aiConfig,allowed,callProvider,AiError} from './ai-provider.js';
 import {modelSnapshot} from './models.js';
 import {finalVersion,finalReviewIndex,reviewImageBytes} from './final-submissions.js';
@@ -207,8 +207,10 @@ if(data.assistantSkill===COMPARE_SKILL&&(!Array.isArray(data.assistantCompareOpt
  throw new AiError('请选择同一个项目下的两个不同方案。',400,'compare_selection_invalid');
 }
 const houseTask=data.kind===HOUSE_KIND;
+const houseProvider=houseTask?data.houseSource?.provider:undefined;
 if(houseTask&&(!data.finalRoomId||!id(data.submissionVersionId)||!data.houseSource||
-   typeof data.houseSource.reference!=='string'||data.houseSource.reference.length>700)){
+   typeof data.houseSource.reference!=='string'||data.houseSource.reference.length>700||
+   (houseProvider!==undefined&&houseProvider!=='openai'))){
  throw new AiError('请选择本版户型图、页码和有效的尺寸依据。',400,'house_source_invalid');
 }
 let finalRoom=null,finalSnapshot=null,courseReview=null,houseInput=null;
@@ -231,7 +233,8 @@ if(data.finalRoomId){
  try{finalSnapshot=await finalVersion(bucket,room,data.submissionVersionId)}
  catch(error){throw new AiError(error.message,error.status||500,'final_version_missing')}
  if(houseTask){
-   try{houseInput={...houseSource(finalSnapshot,data.houseSource),reference:data.houseSource.reference.trim()};}
+   try{houseInput={...houseSource(finalSnapshot,data.houseSource),reference:data.houseSource.reference.trim(),
+     ...(houseProvider?{provider:houseProvider}:{})};}
    catch(error){throw new AiError(error.message,400,'house_source_invalid')}
  }
 }
@@ -248,6 +251,11 @@ const retry=previous=>{
 const existing=await read(bucket,runKey);
 if(existing)return retry(existing.value);
 if(houseTask){
+ if(houseProvider==='openai'){
+   const vision=houseVisionConfig(env,c);
+   if(!vision)throw new AiError('高精度户型识别当前未启用。请重新打开设置并选择可用模型。',503,'house_provider_unavailable');
+   c=vision;
+ }
  if(!c.vision)throw new AiError('当前站点 AI 只能读取文字。可导入 HouseSpec JSON，或启用支持图像的模型。',400,'house_vision_required');
  if(await publishedHouse(bucket,finalRoom.value,finalSnapshot))throw new AiError('本版已有户型设计器。',409,'house_already_published');
 }
