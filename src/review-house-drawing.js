@@ -1,17 +1,18 @@
 import {esc} from './materials.js';
 import {readRequirementPage} from './studio-pdf.js';
+import {cropDrawingCanvas} from './house-drawing-crop.js';
 import {drawingDimension,drawingRoomLabel,drawingToHouseSpec,snapToWall,wallsFromLines} from './house-drawing-geometry.js';
 
 const imageLimit=2300000;
 const maxEdge=2400;
 const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 
-async function imageCanvas(url){
+async function imageCanvas(url,edge){
   const response=await fetch(url);
   if(!response.ok)throw Error('无法打开此版本的原图。');
   const image=await createImageBitmap(await response.blob());
   try{
-    const ratio=Math.min(1,maxEdge/Math.max(image.width,image.height));
+    const ratio=Math.min(1,edge/Math.max(image.width,image.height));
     const canvas=document.createElement('canvas');
     canvas.width=Math.max(1,Math.round(image.width*ratio));canvas.height=Math.max(1,Math.round(image.height*ratio));
     const context=canvas.getContext('2d');
@@ -21,7 +22,16 @@ async function imageCanvas(url){
   }finally{image.close();}
 }
 
-function drawingImage(canvas){
+export async function readHouseDrawingCanvas({file,page,url,crop,drawingVectors=false}){
+  const edge=crop?3400:maxEdge;
+  const pdf=file.type==='pdf'?await readRequirementPage(url,page,{
+    maxEdge:edge,maxScale:crop?6:5,drawingVectors:drawingVectors&&!crop
+  }):null;
+  const full=pdf?.canvas||await imageCanvas(url,edge);
+  return {canvas:crop?cropDrawingCanvas(full,crop,maxEdge):full,pdf};
+}
+
+export function drawingImage(canvas){
   let image=canvas.toDataURL('image/png');
   for(const quality of [.95,.86,.74,.62]){
     if(image.length<imageLimit)break;
@@ -31,9 +41,9 @@ function drawingImage(canvas){
   return image;
 }
 
-export async function runDrawingPipeline({form,room,etag,file,page,reference,api,progress,image,width,height}){
+export async function runDrawingPipeline({form,room,etag,file,page,reference,api,progress,image,width,height,crop}){
   if(!form.isConnected)return null;
-  const scope=JSON.stringify([room.id,room.version.id,file.id,page,reference]);
+  const scope=JSON.stringify([room.id,room.version.id,file.id,page,reference,...(crop?[crop]:[])]);
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope));
   const storageKey='house-drawing-pipeline:'+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
   let saved;
@@ -48,7 +58,7 @@ export async function runDrawingPipeline({form,room,etag,file,page,reference,api
     const {read,build,flashRunId}=state;
     try{sessionStorage.setItem(storageKey,JSON.stringify({read,build,flashRunId,updatedAt:Date.now()}));}catch{/* Storage is optional. */}
   };
-  const source={fileId:file.id,page,reference};
+  const source={fileId:file.id,page,reference,crop};
   const submit=async(stage,details)=>{
     state[stage]??=crypto.randomUUID();
     persist();
@@ -78,13 +88,12 @@ export async function runDrawingPipeline({form,room,etag,file,page,reference,api
   return built;
 }
 
-export async function readDrawingSource({file,page,url,endpoint,api,progress,pipeline}){
+export async function readDrawingSource({file,page,url,endpoint,api,progress,pipeline,crop}){
   progress(file.type==='pdf'?'正在读取所选 PDF 页…':'正在打开原图…');
-  const pdf=file.type==='pdf'?await readRequirementPage(url,page,{maxEdge,maxScale:5,drawingVectors:!pipeline}):null;
-  const canvas=pdf?.canvas||await imageCanvas(url);
+  const {canvas,pdf}=await readHouseDrawingCanvas({file,page,url,crop,drawingVectors:!pipeline});
   const {width,height}=canvas;
   const image=drawingImage(canvas);
-  const base={image,width,height,fileId:file.id,filename:file.name,page,scale:12000/Math.max(width,height),scaleEstimated:true};
+  const base={image,width,height,fileId:file.id,filename:file.name,page,crop,scale:12000/Math.max(width,height),scaleEstimated:true};
   if(pipeline){
     const run=await pipeline({image,width,height});
     if(!run)return null;
@@ -97,7 +106,7 @@ export async function readDrawingSource({file,page,url,endpoint,api,progress,pip
   if(method==='raster'){
     progress('正在提取墙线和标注…');
     try{
-      const {trace}=await api(endpoint+'/trace',{method:'POST',body:JSON.stringify({fileId:file.id,page,image})});
+      const {trace}=await api(endpoint+'/trace',{method:'POST',body:JSON.stringify({fileId:file.id,page,crop,image})});
       if(trace.width!==width||trace.height!==height)throw Error('识别结果与底图尺寸不一致。');
       const rasterLines=trace.segments.map(([ax,ay,bx,by])=>({a:[ax,ay],b:[bx,by]}));
       walls=trace.walls.length>=3?trace.walls:wallsFromLines(rasterLines,width,height);
@@ -235,7 +244,7 @@ export function mountDrawingEditor(form,room,trace){
   form.drawingResult=()=>({
     spec:drawingToHouseSpec({name:room.title,walls,scale,height:form.elements.height.valueAsNumber||2800,
       heightEstimated:!form.elements.height.value,labels:trace.labels}),
-    drawing:{fileId:trace.fileId,page:trace.page,scaleEstimated,pipelineRunId:trace.pipelineRunId},
+    drawing:{fileId:trace.fileId,page:trace.page,crop:trace.crop,scaleEstimated,pipelineRunId:trace.pipelineRunId},
     labels:trace.labels.map(row=>({name:row.text,at:row.at.map(n=>Math.round(n*scale*10)/10)}))
   });
   render();

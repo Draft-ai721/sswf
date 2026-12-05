@@ -1,4 +1,4 @@
-import {PRO_DRAWING,matchesDrawingRun} from './house-pipeline.js';
+import {PRO_DRAWING,drawingCrop,matchesDrawingRun} from './house-pipeline.js';
 import {RoomError,valid} from './concept-revisions.js';
 
 export const HOUSE_KIND='house-plan';
@@ -172,7 +172,8 @@ export function houseSource(version,data){
   assert(file,'底图必须是此提交版本中已有的 PDF、JPG 或 PNG。');
   const page=data.page;
   assert(Number.isInteger(page)&&page>=1&&page<=(file.type==='pdf'?file.pdfPageCount||2000:1),'底图页码无效。');
-  return {fileId:file.id,filename:file.name,type:file.type,page};
+  const crop=drawingCrop(data.crop);
+  return {fileId:file.id,filename:file.name,type:file.type,page,...(crop?{crop}:{})};
 }
 
 export async function importHouseSpec(bucket,room,version,data){

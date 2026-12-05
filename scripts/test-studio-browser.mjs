@@ -43,7 +43,20 @@ globalThis.fetch=async(url,options)=>{
   assert.equal(JSON.parse(options.body).model,'deepseek-flash');
   assert.equal(lastContext.sources[0].page,2);
   assert.equal(content.filter(part=>part.type==='image_url').length,1);
-  assert.equal(content.find(part=>part.type==='image_url').image_url.detail,'high');
+  const image=content.find(part=>part.type==='image_url').image_url;
+  assert.equal(image.detail,'high');
+  if(!lastContext.drawingCrop){
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+      walls:[],notes:['同页有北楼和南楼两套标准层平面。']
+    })}}]});
+  }
+  const crop=lastContext.drawingCrop;
+  assert.ok(crop.x<160&&crop.x+crop.width<810&&crop.width>500);
+  assert.ok(lastContext.drawingSize.height<1900);
+  assert.match(image.url,/^data:image\/png;base64,/);
+  const png=Buffer.from(image.url.split(',')[1],'base64');
+  assert.equal(png.readUInt32BE(16),lastContext.drawingSize.width);
+  assert.equal(png.readUInt32BE(20),lastContext.drawingSize.height);
   const walls=[[[150,250],[450,250]],[[450,250],[735,250]],[[735,250],[735,550]],
     [[150,550],[735,550]],[[150,250],[150,550]],[[445,250],[445,550]]]
     .map(([a,b],index)=>({a,b,t:12,openings:index===5?[{type:'door',start:.38,end:.62}]:[]}));
@@ -1341,7 +1354,7 @@ outcomes.push('AI compares the chosen left and right options with canvas evidenc
 
 await writeFile(dir+'/house-review.pdf',pdfFixture([
   'BT /F1 16 Tf 40 700 Td (Project statement) Tj ET',
-  '4 w 90 360 360 240 re S 270 360 m 270 512 l S 270 560 m 270 600 l S BT /F1 14 Tf 100 620 Td (6000) Tj ET BT /F1 12 Tf 126 425 Td (Living) Tj ET'
+  '4 w 90 360 360 240 re S 270 360 m 270 512 l S 270 560 m 270 600 l S BT /F1 14 Tf 100 620 Td (6000) Tj ET BT /F1 12 Tf 126 425 Td (Living) Tj ET 490 365 95 225 re S BT /F1 12 Tf 492 610 Td (North tower) Tj ET'
 ]));
 await js("location.hash='#/final-new'");
 await until(()=>js("!!document.querySelector('#final-submit-form')"),'house-plan independent review form');
@@ -1360,28 +1373,53 @@ const chooseHousePage=()=>js("document.querySelector('#room-house-ai-form').elem
 await chooseHousePage();
 const pipelineUsage=(await api('/api/admin/ai')).usage.attempts;
 await click('[data-action=room-house-pipeline]');
+await until(()=>js("document.querySelector('#room-house-ai-form output')?.textContent.includes('框选一套平面')"),
+  'a PDF with two buildings prompts the author to select one');
+assert.equal(pipelineReads,1);
+assert.equal(pipelineBuilds,0);
+async function selectSingleFloor(){
+  await click('[data-action=room-house-crop]');
+  await until(()=>js("!!document.querySelector('[data-house-crop-svg]')"),'open page crop view');
+  const bounds=await js(`(()=>{
+    const svg=document.querySelector('[data-house-crop-svg]');
+    svg.scrollIntoView({block:'center'});
+    const {width,height}=svg.viewBox.baseVal,ctm=svg.getScreenCTM();
+    return [[.11,.18],[.78,.60]].map(([x,y])=>{
+      const p=new DOMPoint(width*x,height*y).matrixTransform(ctm);
+      return {x:p.x,y:p.y};
+    });
+  })()`);
+  await drag(...bounds);
+  await until(()=>js("document.querySelector('[data-house-crop-apply]')?.disabled===false"),'rectangle is ready to apply');
+  await click('[data-house-crop-apply]');
+  assert.match(await js("document.querySelector('[data-house-crop-summary]').textContent"),/已选定识图范围/);
+}
+await selectSingleFloor();
+await click('[data-action=room-house-pipeline]');
 await until(()=>js("document.querySelector('#room-house-ai-form output')?.textContent.includes('Flash 读图结果已保存')"),
   'Pro failure keeps the successful Flash read');
-assert.equal(pipelineReads,1);
+assert.equal(pipelineReads,2);
 assert.equal(pipelineBuilds,1);
 await click('.modal-close');
 await click('[data-action=room-house-setup]');
 await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'reopen drawing setup and resume AI');
 await chooseHousePage();
+await selectSingleFloor();
 await click('[data-action=room-house-pipeline]');
 await until(()=>js("document.querySelector('[data-trace-status]')?.textContent.includes('Flash 读图 / Pro 建模')"),
   'Pro reuses the same Flash evidence and overlays the modeled walls');
-assert.equal(pipelineReads,1);
+assert.equal(pipelineReads,2);
 assert.equal(pipelineBuilds,2);
-assert.equal((await api('/api/admin/ai')).usage.attempts,pipelineUsage+3);
+assert.equal((await api('/api/admin/ai')).usage.attempts,pipelineUsage+4);
 assert.equal(await js("document.querySelectorAll('[data-trace-layer] .trace-wall').length"),5);
 assert.equal(await js("document.querySelectorAll('[data-trace-layer] .trace-opening').length"),1);
 assert.match(await js("document.querySelector('#room-house-trace-form').textContent"),/核对开间尺寸/);
 await js("document.querySelector('#room-house-trace-form').requestSubmit()");
 await until(()=>js("document.querySelector('[data-house-preview]')?.textContent.includes('DeepSeek Flash + V4 Pro')"),
   'verified AI lines open a source-bound 2D/3D draft');
+assert.match(await js("document.querySelector('[data-house-preview]').textContent"),/已框选图纸区域/);
 assert.equal((await api(houseUrl)).room.housePlan,null);
-outcomes.push('Flash receives the high-resolution page, Pro receives only version-bound candidates, and a failed Pro call can resume without another Flash charge');
+outcomes.push('A two-building PDF can be cropped to one floor plan; Flash receives that crop, Pro reuses its scoped evidence, and the draft records the crop');
 await click('[data-house-preview] [data-action=room-house-setup]');
 await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'return to local drawing extraction');
 await chooseHousePage();

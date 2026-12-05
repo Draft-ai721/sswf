@@ -153,3 +153,8 @@ body { background:#f8f9f6; }
 .trace-handle,.trace-picked{fill:#fff;stroke:#b5401f;stroke-width:3;vector-effect:non-scaling-stroke}
 .trace-handle{cursor:grab}.trace-picked,.trace-calibration{pointer-events:none}
 .trace-calibration{stroke:#b5401f;stroke-width:3;stroke-dasharray:7 4}
+
+.house-crop-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:7px 0}
+.house-crop-board svg{max-height:52vh;cursor:crosshair}
+.house-crop-board [data-house-crop-shade]{fill:#18231d;fill-opacity:.48;pointer-events:none}
+.house-crop-board [data-house-crop-box]{fill:none;stroke:#157a59;stroke-width:3;vector-effect:non-scaling-stroke;pointer-events:none}

@@ -43,6 +43,14 @@ const textValue=(s,max=160)=>typeof s==='string'?s.trim().replace(/\s+/g,' ').sl
 const notesOf=value=>(Array.isArray(value)?value:[value]).map(s=>textValue(s,200)).filter(Boolean).slice(0,8);
 const forward=(a,b)=>a[0]<b[0]||a[0]===b[0]&&a[1]<=b[1];
 
+export function drawingCrop(value){
+  if(value===undefined)return undefined;
+  const {x,y,width,height}=value||{};
+  requireValue([x,y,width,height].every(Number.isInteger)&&x>=0&&y>=0&&width>=25&&height>=25&&
+    x+width<=1000&&y+height<=1000,'图纸框选范围无效，请重新框选。');
+  return {x,y,width,height};
+}
+
 export function drawingCanvasSize(value){
   const {width,height}=value||{};
   requireValue([width,height].every(n=>Number.isInteger(n)&&numberIn(n,1,2400)),'AI 读图尺寸无效，请重新打开底图。');
@@ -67,7 +75,8 @@ export function validateFlashDrawing(value,context){
     return [{a,b,t,openings}];
   });
   const notes=notesOf(value.notes);
-  requireValue(walls.length>=3,'Flash 未从这张图中提取出至少三段有效墙线。'+(notes.length?' '+notes[0]:' 请核对页码或选用单套户型图。'));
+  const hint=context.drawingCrop?'请核对框内是否包含完整墙线。':'若同页有多个平面，可点「框选一套平面」后重试。';
+  requireValue(walls.length>=3,'Flash 未从这张图中提取出至少三段有效墙线。'+(notes.length?' '+notes[0]:'')+' '+hint);
   const labels=(Array.isArray(value.labels)?value.labels:[]).slice(0,60).flatMap(row=>{
     const text=textValue(row?.text,70);
     return text&&normPoint(row.at)&&labelKind.enum.includes(row.kind)?[{kind:row.kind,text,at:toPixels(row.at)}]:[];
@@ -126,5 +135,6 @@ export function validateProDrawing(value,context){
 export function matchesDrawingRun(run,roomId,versionId,source,provider){
   return run?.kind==='house-plan'&&run.status==='succeeded'&&run.finalRoomId===roomId&&
     run.submissionVersionId===versionId&&run.houseSource?.provider===provider&&
-    run.houseSource.fileId===source.fileId&&run.houseSource.page===source.page&&Array.isArray(run.output?.walls);
+    run.houseSource.fileId===source.fileId&&run.houseSource.page===source.page&&
+    JSON.stringify(run.houseSource.crop??null)===JSON.stringify(source.crop??null)&&Array.isArray(run.output?.walls);
 }

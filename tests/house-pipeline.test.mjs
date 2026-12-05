@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {FLASH_DRAWING,matchesDrawingRun,validateFlashDrawing,validateProDrawing} from '../worker/house-pipeline.js';
+import {FLASH_DRAWING,drawingCrop,matchesDrawingRun,validateFlashDrawing,validateProDrawing} from '../worker/house-pipeline.js';
 
 const canvas={width:1200,height:800};
 const coords=[[[100,100],[400,100]],[[400,100],[800,100]],[[800,100],[800,800]],
@@ -32,11 +32,16 @@ test('Pro cannot invent a wall, reuse the same wall in two groups or name a room
   assert.throws(()=>validateProDrawing({wallGroups:[[0,1],[2],[3],[4]],roomLabelIndexes:[1]},context),/无效的房间标注/);
 });
 
-test('A successful Flash result is scoped to its original drawing, page and review version',()=>{
-  const source={provider:FLASH_DRAWING,fileId:'sheet',page:2};
+test('A successful Flash result is scoped to its original drawing, page, crop and review version',()=>{
+  const crop=drawingCrop({x:20,y:100,width:450,height:800});
+  const source={provider:FLASH_DRAWING,fileId:'sheet',page:2,crop};
   const run={kind:'house-plan',status:'succeeded',finalRoomId:'room',submissionVersionId:'v1',houseSource:source,output:flash()};
   assert.ok(matchesDrawingRun(run,'room','v1',source,FLASH_DRAWING));
   assert.ok(!matchesDrawingRun(run,'room','v2',source,FLASH_DRAWING));
   assert.ok(!matchesDrawingRun(run,'room','v1',{...source,page:1},FLASH_DRAWING));
   assert.ok(!matchesDrawingRun(run,'different','v1',source,FLASH_DRAWING));
+  assert.ok(!matchesDrawingRun(run,'room','v1',{...source,crop:{...crop,x:500}},FLASH_DRAWING));
+  assert.ok(!matchesDrawingRun(run,'room','v1',{...source,crop:undefined},FLASH_DRAWING));
+  assert.throws(()=>drawingCrop({x:500,y:0,width:501,height:500}),/框选范围无效/);
+  assert.throws(()=>drawingCrop({x:0,y:0,width:8,height:500}),/框选范围无效/);
 });

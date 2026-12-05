@@ -250,7 +250,7 @@ if(data.finalRoomId){
        if(!id(flashId))throw new AiError('请先用 Flash 读取所选图纸。',400,'house_flash_required');
        const flash=(await read(bucket,prefix+'ai/runs/'+flashId+'.json'))?.value;
        if(!matchesDrawingRun(flash,room.id,finalSnapshot.id,houseInput,FLASH_DRAWING)||
-          flash.houseSource.reference!==houseInput.reference)throw new AiError('Flash 读图记录与当前作品版本或页码不一致。',400,'house_flash_mismatch');
+          flash.houseSource.reference!==houseInput.reference)throw new AiError('Flash 读图记录与当前作品版本、页码或框选范围不一致。',400,'house_flash_mismatch');
        houseInput.flashRunId=flashId;
        drawingEvidence=flash.output;
      }
@@ -328,10 +328,10 @@ let prepared,thread={};if(data.kind==='followup'){
    thread.houseSource=houseInput;
    prepared={context:{houseSourceId,sources,reference,drawingEvidence},attachments:[],views:[]};
  }else if(drawingStage===HOUSE_FLASH_READ){
-   const {fileId,filename,page,reference,canvas}=houseInput,houseSourceId='house-drawing';
-   const sources=[{id:houseSourceId,label:filename,fileId,page,readStatus:'content',text:'所选图纸页的高清图像。'}];
+   const {fileId,filename,page,reference,canvas,crop}=houseInput,houseSourceId='house-drawing';
+   const sources=[{id:houseSourceId,label:filename,fileId,page,readStatus:'content',text:crop?'作者框出的目标平面。仅依据这张裁选图识别。':'所选图纸页的高清图像。'}];
    thread.houseSource=houseInput;
-   prepared={context:{houseSourceId,sources,reference,drawingSize:canvas},
+   prepared={context:{houseSourceId,sources,reference,drawingSize:canvas,drawingCrop:crop},
      attachments:[{type:'input_image',detail:'high',image_url:data.houseSource.pageImage}],views:[]};
  }else if(reviewedTrace){
    const {fileId,filename,page}=houseInput,houseSourceId='house-drawing';
@@ -340,11 +340,11 @@ let prepared,thread={};if(data.kind==='followup'){
    prepared={context:{houseSourceId,sources,reviewedTrace,reviewedWalls:reviewedTrace.spec.walls,
      labels:reviewedTrace.labels},attachments:[],views:[]};
  }else if(houseTask){
-   const {fileId,filename,type,page,reference}=houseInput;
+   const {fileId,filename,type,page,reference,crop}=houseInput;
    let dataUrl;
    try{
-     if(type==='pdf'){
-       reviewImageBytes(data.houseSource.pageImage);
+     if(crop||type==='pdf'){
+       reviewImageBytes(data.houseSource.pageImage,crop?2300000:850000);
        dataUrl=data.houseSource.pageImage;
      }else{
        const entry=await bucket.get(prefix+'files/'+fileId);
@@ -357,8 +357,8 @@ let prepared,thread={};if(data.kind==='followup'){
    }catch(error){throw new AiError(error.message,400,'house_source_unreadable')}
    const houseSourceId='house-drawing',label=filename+(type==='pdf'?' · 第 '+page+' 页':'');
    const pdfFile=type==='pdf'?finalSnapshot.snapshot.files.find(file=>file.id===fileId):null;
-   const pageText=pdfFile?.pdfPages?.find(item=>item.page===page)?.text?.trim().slice(0,4000);
-   const text=pdfFile?'浏览器从所选 PDF 页渲染的图像。'+(pageText?'同页可选文字如下，数字须与图中所在位置核对。\n'+pageText:''):'提交版本中的原始户型图片。';
+   const pageText=crop?null:pdfFile?.pdfPages?.find(item=>item.page===page)?.text?.trim().slice(0,4000);
+   const text=crop?'作者从原图框出的目标平面。':pdfFile?'浏览器从所选 PDF 页渲染的图像。'+(pageText?'同页可选文字如下，数字须与图中所在位置核对。\n'+pageText:''):'提交版本中的原始户型图片。';
    const sources=[{id:houseSourceId,label,fileId,page,readStatus:'content',text}];
    if(reference)sources.push({id:'house-user-reference',label:'作者提供的尺寸条件',text:reference});
    thread.houseSource=houseInput;
