@@ -15,7 +15,7 @@ import {esc,category} from './materials.js';
 const date=s=>new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 import {reviewEndpoint} from './classroom-links.js';
 import {finalDrawingComparisonFields,mountFinalDrawingComparison} from './final-drawing.js';
-import {drawingEditorMarkup,mountDrawingEditor,readDrawingSource} from './review-house-drawing.js';
+import {drawingEditorMarkup,mountDrawingEditor,readDrawingSource,runDrawingPipeline} from './review-house-drawing.js';
 import {aiHouseDraftSummary,draftHouseMarkup,houseDraftFromForm,houseEndpoint,houseSetupFields} from './review-house-plan.js';
 import {mountFinalImport} from './final-import.js';
 import {canMarkDrawing,drawingPin,drawingRegionToggle,mountDrawingMarks} from './review-image-annotations.js';
@@ -460,7 +460,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    }catch(error){if(form.isConnected)output.textContent=error.message;if(error.status)form.assistScope='';throw error;}
    finally{b.disabled=false;submit.disabled=false;}
  }
- else if(a==='room-house-trace'){
+ else if(a==='room-house-trace'||a==='room-house-pipeline'){
    const current=record,r=current?.room,form=b.closest('form');
    if(!r||r.role!=='owner'||!form||r.version.id!==form.dataset.version||!form.reportValidity())return;
    const file=r.version.snapshot.files.find(row=>row.id===form.elements.fileId.value);
@@ -468,17 +468,21 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    const page=file.type==='pdf'?form.elements.page.valueAsNumber:1;
    const url=reviewEndpoint(r.id)+'/versions/'+r.version.id+'/files/'+file.id;
    const output=form.querySelector('output');
-   const submit=form.querySelector('button[type=submit]');
-   b.disabled=true;if(submit)submit.disabled=true;
+   const controls=[...form.elements].filter(control=>!control.disabled);
+   const progress=text=>output.textContent=text;
+   const reference=form.elements.reference.value.trim();
+   const pipeline=a==='room-house-pipeline'?input=>runDrawingPipeline({form,room:r,etag:current.etag,
+     file,page,reference,api,progress,...input}):null;
+   for(const control of controls)control.disabled=true;
    try{
-     const trace=await readDrawingSource({file,page,url,endpoint:houseEndpoint(r),api,progress:text=>output.textContent=text});
-     if(record===current&&form.isConnected){
-       trace.assist=form.dataset.traceAssist==='true';
+     const trace=await readDrawingSource({file,page,url,endpoint:houseEndpoint(r),api,progress,pipeline});
+     if(trace&&record===current&&form.isConnected){
+       trace.assist=!pipeline&&form.dataset.traceAssist==='true';
        modal('核对图纸墙线',esc(file.name)+(file.type==='pdf'?' · 第 '+page+' 页':''),drawingEditorMarkup(r,trace),true);
        mountDrawingEditor(document.querySelector('#room-house-trace-form'),r,trace);
      }
    }catch(error){if(form.isConnected)output.textContent=error.message;throw error;}
-   finally{b.disabled=false;if(submit)submit.disabled=false;}
+   finally{for(const control of controls)control.disabled=false;}
  }
  else if(a==='room-house-setup'){
    const current=record,r=current?.room;

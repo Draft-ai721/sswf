@@ -1,3 +1,4 @@
+import {PRO_DRAWING,matchesDrawingRun} from './house-pipeline.js';
 import {RoomError,valid} from './concept-revisions.js';
 
 export const HOUSE_KIND='house-plan';
@@ -185,9 +186,19 @@ export async function importHouseSpec(bucket,room,version,data){
 
 async function storeTraceDraft(bucket,room,version,{spec:raw,drawing}){
   const spec=validateHouseSpec(raw);
-  const draft={id:crypto.randomUUID(),spec,source:{kind:'trace',...houseSource(version,drawing)},
+  const source={kind:'trace',...houseSource(version,drawing)};
+  let notes=[];
+  if(drawing.pipelineRunId!==undefined){
+    assert(valid(drawing.pipelineRunId),'AI 建模记录无效。');
+    const run=await read(bucket,room.ownerPrefix+'ai/runs/'+drawing.pipelineRunId+'.json');
+    assert(matchesDrawingRun(run,room.id,version.id,source,PRO_DRAWING),'AI 建模记录与当前提交版本或底图不一致。');
+    source.model='DeepSeek Flash + V4 Pro';
+    source.reference=run.houseSource.reference;
+    notes=run.output.notes;
+  }
+  const draft={id:crypto.randomUUID(),spec,source,
     scaleEstimated:drawing.scaleEstimated!==false,heightEstimated:spec.heightFrom==='estimated',
-    notes:[],createdAt:new Date().toISOString()};
+    notes,createdAt:new Date().toISOString()};
   const key=root(room,version)+'/trace.json';
   for(let attempt=0;attempt<4;attempt++){
     const item=await bucket.get(key);
@@ -207,7 +218,7 @@ export async function houseDraft(bucket,room,version,id){
   const traced=(await read(bucket,root(room,version)+'/trace.json'))?.find(draft=>draft.id===id);
   if(traced)return traced;
   const run=await read(bucket,room.ownerPrefix+'ai/runs/'+id+'.json');
-  if(run?.kind!==HOUSE_KIND||run.finalRoomId!==room.id||run.submissionVersionId!==version.id||run.status!=='succeeded')
+  if(run?.kind!==HOUSE_KIND||run.finalRoomId!==room.id||run.submissionVersionId!==version.id||run.status!=='succeeded'||!run.output?.spec)
     throw new RoomError('此户型草稿不属于当前提交版本。',404);
   const {spec,notes,scaleEstimated,heightEstimated}=run.output;
   return {id,spec,notes,scaleEstimated,heightEstimated,createdAt:run.completedAt,

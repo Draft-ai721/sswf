@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 const qaOut=resolve(process.env.STUDIO_QA_OUT||'artifacts/studio-qa');await mkdir(qaOut,{recursive:true});
 const realFetch=globalThis.fetch,wait=ms=>new Promise(r=>setTimeout(r,ms)),origin='http://localhost:3187',dir=await mkdtemp(join(tmpdir(),'studio-browser-')),token='browser-bootstrap-'.repeat(4);let lastContext;let app,chrome,ws,cookie='',counter=0,mode='ok',pending,release,modelCalls=0,errors=[];const outcomes=[];
 const api=async(path,method='GET',body)=>{const r=await realFetch(origin+path,{method,headers:{Origin:origin,cookie,...(body?{'Content-Type':'application/json'}:{})},body:body===undefined?undefined:JSON.stringify(body)});const d=await r.json();assert.ok(r.ok,JSON.stringify(d));return d};
-let releaseFinalReview,deepseekHouseImage;
+let releaseFinalReview,deepseekHouseImage,pipelineReads=0,pipelineBuilds=0;
 const housePilotKey='test-house-openai-key';
 const mockHouse=()=>{
   const walls=[[[0,0],[6000,0]],[[6000,0],[6000,4000]],[[6000,4000],[0,4000]],[[0,4000],[0,0]],[[3000,0],[3000,4000]]]
@@ -38,6 +38,31 @@ globalThis.fetch=async(url,options)=>{
   ]}]});
  }
  if(String(url).startsWith('https://api.deepseek.com/')){if(String(url).endsWith('/models'))return Response.json({data:[{id:'deepseek-chat'},{id:'deepseek-test-vision',input_modalities:['image']}]});modelCalls++;const content=JSON.parse(options.body).messages[1].content;lastContext=JSON.parse(typeof content==='string'?content:content[0].text);
+ if(lastContext.drawingSize){
+  pipelineReads++;
+  assert.equal(JSON.parse(options.body).model,'deepseek-flash');
+  assert.equal(lastContext.sources[0].page,2);
+  assert.equal(content.filter(part=>part.type==='image_url').length,1);
+  assert.equal(content.find(part=>part.type==='image_url').image_url.detail,'high');
+  const walls=[[[150,250],[450,250]],[[450,250],[735,250]],[[735,250],[735,550]],
+    [[150,550],[735,550]],[[150,250],[150,550]],[[445,250],[445,550]]]
+    .map(([a,b],index)=>({a,b,t:12,openings:index===5?[{type:'door',start:.38,end:.62}]:[]}));
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+    walls,labels:[{kind:'room',text:'Living',at:[260,420]},{kind:'dimension',text:'6000',at:[455,214]}],
+    notes:['检查图中内墙的门洞位置。']
+  })}}]});
+ }
+ if(lastContext.drawingEvidence){
+  pipelineBuilds++;
+  assert.equal(JSON.parse(options.body).model,'deepseek-v4-pro');
+  assert.equal(typeof content,'string');
+  assert.equal(lastContext.sources[0].page,2);
+  assert.equal(lastContext.drawingEvidence.walls.length,6);
+  if(pipelineBuilds===1)return Response.json({error:{message:'Temporary mock error'}},{status:503});
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+    wallGroups:[[0,1],[2],[3],[4],[5]],roomLabelIndexes:[0],notes:['核对开间尺寸。']
+  })}}]});
+ }
  if(lastContext.reviewedWalls){
   const model=JSON.parse(options.body).model;
   assert.equal(model,'deepseek-v4-pro');
@@ -1331,7 +1356,35 @@ const {room:houseFirst}=await api(houseUrl);
 const firstHouseBase=houseUrl+'/versions/'+houseFirst.version.id+'/house-plan';
 await click('[data-action=room-house-setup]');
 await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'vision-capable house setup');
-await js("document.querySelector('#room-house-ai-form').elements.page.value='2'");
+const chooseHousePage=()=>js("document.querySelector('#room-house-ai-form').elements.page.value='2'");
+await chooseHousePage();
+const pipelineUsage=(await api('/api/admin/ai')).usage.attempts;
+await click('[data-action=room-house-pipeline]');
+await until(()=>js("document.querySelector('#room-house-ai-form output')?.textContent.includes('Flash 读图结果已保存')"),
+  'Pro failure keeps the successful Flash read');
+assert.equal(pipelineReads,1);
+assert.equal(pipelineBuilds,1);
+await click('.modal-close');
+await click('[data-action=room-house-setup]');
+await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'reopen drawing setup and resume AI');
+await chooseHousePage();
+await click('[data-action=room-house-pipeline]');
+await until(()=>js("document.querySelector('[data-trace-status]')?.textContent.includes('Flash 读图 / Pro 建模')"),
+  'Pro reuses the same Flash evidence and overlays the modeled walls');
+assert.equal(pipelineReads,1);
+assert.equal(pipelineBuilds,2);
+assert.equal((await api('/api/admin/ai')).usage.attempts,pipelineUsage+3);
+assert.equal(await js("document.querySelectorAll('[data-trace-layer] .trace-wall').length"),5);
+assert.equal(await js("document.querySelectorAll('[data-trace-layer] .trace-opening').length"),1);
+assert.match(await js("document.querySelector('#room-house-trace-form').textContent"),/核对开间尺寸/);
+await js("document.querySelector('#room-house-trace-form').requestSubmit()");
+await until(()=>js("document.querySelector('[data-house-preview]')?.textContent.includes('DeepSeek Flash + V4 Pro')"),
+  'verified AI lines open a source-bound 2D/3D draft');
+assert.equal((await api(houseUrl)).room.housePlan,null);
+outcomes.push('Flash receives the high-resolution page, Pro receives only version-bound candidates, and a failed Pro call can resume without another Flash charge');
+await click('[data-house-preview] [data-action=room-house-setup]');
+await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'return to local drawing extraction');
+await chooseHousePage();
 await click('[data-action=room-house-trace]');
 await until(()=>js("document.querySelector('[data-trace-status]')?.textContent.includes('PDF 矢量路径')"),
   'vector PDF wall candidates appear on the selected page');

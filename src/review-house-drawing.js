@@ -31,12 +31,66 @@ function drawingImage(canvas){
   return image;
 }
 
-export async function readDrawingSource({file,page,url,endpoint,api,progress}){
+export async function runDrawingPipeline({form,room,etag,file,page,reference,api,progress,image,width,height}){
+  if(!form.isConnected)return null;
+  const scope=JSON.stringify([room.id,room.version.id,file.id,page,reference]);
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope));
+  const storageKey='house-drawing-pipeline:'+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+  let saved;
+  try{saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');}catch{/* The open form still supports retry. */}
+  if(form.drawingPipeline?.scope!==scope){
+    const recent=saved&&Date.now()-saved.updatedAt<86400000?saved:null;
+    form.drawingPipeline={scope,read:recent?.read,build:recent?.build,flashRunId:recent?.flashRunId};
+  }
+  if(!form.isConnected)return null;
+  const state=form.drawingPipeline;
+  const persist=()=>{
+    const {read,build,flashRunId}=state;
+    try{sessionStorage.setItem(storageKey,JSON.stringify({read,build,flashRunId,updatedAt:Date.now()}));}catch{/* Storage is optional. */}
+  };
+  const source={fileId:file.id,page,reference};
+  const submit=async(stage,details)=>{
+    state[stage]??=crypto.randomUUID();
+    persist();
+    let run;
+    try{
+      ({run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':etag},body:JSON.stringify({
+        requestId:state[stage],kind:'house-plan',projectId:'final-'+room.id,finalRoomId:room.id,
+        submissionVersionId:room.version.id,houseSource:{...source,...details}
+      })}));
+    }catch(error){if(error.status){delete state[stage];persist();}throw error;}
+    if(run.status==='running')throw Error('这一步仍在处理，请稍候再次点击查看。');
+    if(run.status!=='succeeded'){delete state[stage];persist();throw Error(run.error||'这一步未完成，请重试。');}
+    return run;
+  };
+  if(!state.flashRunId){
+    progress('DeepSeek Flash 正在从图纸提取墙线、门窗和标注…');
+    const flash=await submit('read',{provider:'deepseek-flash-drawing',pageImage:image,canvas:{width,height}});
+    state.flashRunId=flash.id;
+    persist();
+  }
+  if(!form.isConnected)return null;
+  progress('DeepSeek V4 Pro 正在整理墙线和房间…');
+  let built;
+  try{built=await submit('build',{provider:'deepseek-pro-drawing',flashRunId:state.flashRunId});}
+  catch(error){throw Error('Flash 读图结果已保存。'+error.message);}
+  try{sessionStorage.removeItem(storageKey);}catch{/* Storage is optional. */}
+  return built;
+}
+
+export async function readDrawingSource({file,page,url,endpoint,api,progress,pipeline}){
   progress(file.type==='pdf'?'正在读取所选 PDF 页…':'正在打开原图…');
-  const pdf=file.type==='pdf'?await readRequirementPage(url,page,{maxEdge,maxScale:5,drawingVectors:true}):null;
+  const pdf=file.type==='pdf'?await readRequirementPage(url,page,{maxEdge,maxScale:5,drawingVectors:!pipeline}):null;
   const canvas=pdf?.canvas||await imageCanvas(url);
   const {width,height}=canvas;
   const image=drawingImage(canvas);
+  const base={image,width,height,fileId:file.id,filename:file.name,page,scale:12000/Math.max(width,height),scaleEstimated:true};
+  if(pipeline){
+    const run=await pipeline({image,width,height});
+    if(!run)return null;
+    if(run.output.width!==width||run.output.height!==height)throw Error('AI 建模结果与底图尺寸不一致，请重新打开图纸。');
+    return {...base,walls:run.output.walls,labels:run.output.labels,notes:run.output.notes,method:'pipeline',pipelineRunId:run.id};
+  }
   let walls=wallsFromLines(pdf?.lines||[],width,height);
   let labels=pdf?.labels||[];
   let method=walls.length>=3?'vector':'raster',message='';
@@ -55,8 +109,7 @@ export async function readDrawingSource({file,page,url,endpoint,api,progress}){
     }
   }
   labels=labels.filter(row=>drawingDimension(row.text)||drawingRoomLabel(row.text)).slice(0,60);
-  return {image,width,height,fileId:file.id,filename:file.name,page,walls,labels,method,
-    scale:12000/Math.max(width,height),scaleEstimated:true,message};
+  return {...base,walls,labels,method,message};
 }
 
 export function drawingEditorMarkup(room,trace){
@@ -73,6 +126,7 @@ export function drawingEditorMarkup(room,trace){
       <g data-trace-layer></g></svg></div>
     <p data-trace-status aria-live="polite"></p>
     ${trace.message?`<p>${esc(trace.message)}</p>`:''}
+    ${trace.notes?.length?`<details><summary>AI 建模待核对</summary><ul>${trace.notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>`:''}
     <div class="house-drawing-tools">
       <label>定标距离（毫米） <input name="calibrationLength" type="number" min="40" max="200000" step="any" placeholder="在图上选两点"></label>
       <button type="button" class="btn secondary" data-set-trace-scale disabled>应用距离</button>
@@ -99,7 +153,7 @@ export function mountDrawingEditor(form,room,trace){
   const line=(a,b,kind,extra='')=>`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" class="${kind}" ${extra}/>`;
   const edge=(a,b,f)=>a.map((n,i)=>n+(b[i]-n)*f);
   function render(){
-    const method=trace.method==='vector'?'PDF 矢量路径':'图像读图';
+    const method=trace.method==='pipeline'?'Flash 读图 / Pro 建模':trace.method==='vector'?'PDF 矢量路径':'图像读图';
     const hint=mode==='draw'?'点墙体起点和终点。':mode==='scale'?'在图上选两个已知距离的点。':walls.length?'点击墙线选中后可拖动端点。蓝色短线是门窗候选。':'可点击「补画墙线」沿底图描出。';
     status.textContent=`${method} · ${walls.length} 段墙 · ${scaleEstimated?'比例估算':'已定标'}。${hint}`;
     const radius=Math.max(6,trace.width*.006);
@@ -181,7 +235,7 @@ export function mountDrawingEditor(form,room,trace){
   form.drawingResult=()=>({
     spec:drawingToHouseSpec({name:room.title,walls,scale,height:form.elements.height.valueAsNumber||2800,
       heightEstimated:!form.elements.height.value,labels:trace.labels}),
-    drawing:{fileId:trace.fileId,page:trace.page,scaleEstimated},
+    drawing:{fileId:trace.fileId,page:trace.page,scaleEstimated,pipelineRunId:trace.pipelineRunId},
     labels:trace.labels.map(row=>({name:row.text,at:row.at.map(n=>Math.round(n*scale*10)/10)}))
   });
   render();

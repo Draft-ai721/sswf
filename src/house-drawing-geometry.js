@@ -83,7 +83,7 @@ export function drawingToHouseSpec({name,walls,scale,height=2800,heightEstimated
     });
     return {a,b,t:round(Math.max(20,Math.min(1500,wall.t*scale))),openings};
   });
-  const rooms=labels.filter(label=>drawingRoomLabel(label.text)).slice(0,40).map(label=>({name:label.text,at:toWorld(label.at)}));
+  const rooms=labels.filter(label=>label.kind?label.kind==='room':drawingRoomLabel(label.text)).slice(0,40).map(label=>({name:label.text,at:toWorld(label.at)}));
   return {name:String(name||'户型草稿').slice(0,120),height,phase:'renovate',autoElec:false,
     ...(heightEstimated?{heightFrom:'estimated'}:{}),walls:result,rooms};
 }
