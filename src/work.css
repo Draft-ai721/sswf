@@ -149,6 +149,21 @@ body { background:#f8f9f6; }
 .house-drawing-board line{stroke-linecap:round;vector-effect:non-scaling-stroke}
 .trace-wall{stroke:#20805d;stroke-width:6;cursor:pointer}
 .trace-wall.selected{stroke:#b5401f;stroke-width:7}
+.house-drawing [hidden]{display:none}
+.trace-furniture{pointer-events:none}
+.trace-furniture rect,.trace-furniture path{stroke:#7950ac;stroke-width:2;vector-effect:non-scaling-stroke}
+.trace-furniture rect{fill:#794ba524;stroke-dasharray:4 2}
+.trace-furniture path{fill:none}
+.trace-furniture.confirmed rect{fill:#794ba55a;stroke-dasharray:none}
+.trace-furniture.selected rect{stroke:#492173;stroke-width:3}
+.trace-furniture text{fill:#492173;stroke:white;stroke-width:2;paint-order:stroke;font-weight:700}
+.is-editing .trace-furniture rect{pointer-events:all;cursor:grab}
+.house-furniture-review{display:grid;gap:6px}
+.house-furniture-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:6px;list-style:none;margin:8px 0;padding:0;max-height:190px;overflow:auto}
+.house-furniture-list li{display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid #e5d9f0;border-radius:6px;padding:2px 8px}
+.house-furniture-list button{padding:4px;text-align:left}
+.house-furniture-list button[aria-pressed="true"]{color:#492173;text-decoration:underline}
+.house-furniture-list label{display:flex;align-items:center;gap:4px;white-space:nowrap}
 .trace-opening{stroke:#2159bb;stroke-width:5;pointer-events:none}
 .trace-handle,.trace-picked{fill:#fff;stroke:#b5401f;stroke-width:3;vector-effect:non-scaling-stroke}
 .trace-handle{cursor:grab}.trace-picked,.trace-calibration{pointer-events:none}

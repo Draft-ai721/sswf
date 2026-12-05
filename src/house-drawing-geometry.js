@@ -113,7 +113,7 @@ export function snapToWall(point,walls,exclude,tolerance){
   return near.map(round);
 }
 
-export function drawingToHouseSpec({name,walls,scale,height=2800,heightEstimated=true,labels=[]}){
+export function drawingToHouseSpec({name,walls,scale,height=2800,heightEstimated=true,labels=[],furniture=[]}){
   if(!Number.isFinite(scale)||scale<=0||scale>10000)throw Error('请输入有效的定标长度。');
   if(walls.length<3)throw Error('请至少保留或描出三段墙体。');
   const toWorld=p=>p.map(v=>round(v*scale));
@@ -130,6 +130,10 @@ export function drawingToHouseSpec({name,walls,scale,height=2800,heightEstimated
     return {a,b,t:round(Math.max(20,Math.min(1500,wall.t*scale))),openings};
   });
   const rooms=labels.filter(label=>label.kind?label.kind==='room':drawingRoomLabel(label.text)).slice(0,40).map(label=>({name:label.text,at:toWorld(label.at)}));
+  const placements=furniture.map(({key,at,size,rot})=>{
+    const [w,d]=size.map(n=>round(Math.max(50,Math.min(15000,n*scale))));
+    return {key,at:toWorld(at),w,d,rot};
+  });
   return {name:String(name||'户型草稿').slice(0,120),height,phase:'renovate',autoElec:false,
-    ...(heightEstimated?{heightFrom:'estimated'}:{}),walls:result,rooms};
+    ...(heightEstimated?{heightFrom:'estimated'}:{}),walls:result,rooms,...(placements.length?{furniture:placements}:{})};
 }

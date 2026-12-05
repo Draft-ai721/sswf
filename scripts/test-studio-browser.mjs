@@ -29,6 +29,24 @@ globalThis.fetch=async(url,options)=>{
   const content=payload.input[0].content;
   lastContext=JSON.parse(content[0].text);
   assert.equal(lastContext.houseSourceId,'house-drawing');
+  if(lastContext.furnitureDrawingSize){
+    assert.equal(payload.text.format.name,'design_workshop_house-furniture');
+    assert.equal(lastContext.sources[0].page,3);
+    assert.ok(lastContext.drawingCrop);
+    assert.equal(lastContext.reviewedWalls,undefined);
+    const {width,height}=lastContext.furnitureDrawingSize;
+    const images=content.filter(part=>part.type==='input_image');
+    assert.equal(images.length,1);
+    assert.equal(images[0].detail,'high');
+    assert.match(images[0].image_url,/^data:image\/png;base64,/);
+    const png=Buffer.from(images[0].image_url.split(',')[1],'base64');
+    assert.equal(png.readUInt32BE(16),width);
+    assert.equal(png.readUInt32BE(20),height);
+    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({
+      furniture:[{key:'bed18',at:[300,490],size:[120,175],rot:0},{key:'sofa',at:[670,580],size:[145,65],rot:90}],
+      notes:['核对床头朝向。']
+    })}]}]});
+  }
   assert.equal(lastContext.sources[0].page,2);
   assert.deepEqual(content.filter(part=>part.type==='input_image'),[
     {type:'input_image',image_url:deepseekHouseImage,detail:'high'}
@@ -1468,10 +1486,52 @@ await js("document.querySelector('#room-house-trace-form [name=calibrationLength
 await click('[data-set-trace-scale]');
 assert.match(await js("document.querySelector('[data-trace-status]').textContent"),/已定标/);
 await screenshot('review-house-drawing-overlay');
+const furnitureUsage=(await api('/api/admin/ai')).usage.attempts;
+const userDrawingSpec=()=>js("document.querySelector('#room-house-trace-form').drawingResult().spec");
+const beforeFurniture=await userDrawingSpec();
+await click('[data-furniture-read]');
+await until(()=>js("document.querySelectorAll('[data-furniture-candidate]').length===2"),'furniture candidates overlay the cropped CAD PDF');
+assert.equal((await api('/api/admin/ai')).usage.attempts,furnitureUsage+1);
+assert.equal((await userDrawingSpec()).furniture,undefined);
+const furnitureDrag=await js(`(()=>{
+  const svg=document.querySelector('[data-trace-svg]');
+  svg.scrollIntoView({block:'center'});
+  const {width,height}=svg.viewBox.baseVal,ctm=svg.getScreenCTM();
+  return [[.30,.49],[.35,.54]].map(([x,y])=>{
+    const p=new DOMPoint(width*x,height*y).matrixTransform(ctm);
+    return {x:p.x,y:p.y};
+  });
+})()`);
+await drag(...furnitureDrag);
+await js(`(()=>{
+  const angle=document.querySelector('[data-furniture-angle]');
+  if(angle.disabled)throw Error('candidate drag did not select furniture');
+  angle.value='90';angle.dispatchEvent(new Event('change',{bubbles:true}));
+})()`);
+await click('[data-furniture-include="0"]');
+const withFurniture=await userDrawingSpec();
+const [bed]=withFurniture.furniture;
+assert.deepEqual(withFurniture.walls,beforeFurniture.walls);
+assert.equal(withFurniture.furniture.length,1);
+assert.equal(bed.key,'bed18');
+assert.equal(bed.rot,90);
+assert.ok(Math.abs(bed.at[0]-4200)<45,'dragged X matches the measured width');
+assert.ok(Math.abs(bed.w-1440)<20,'furniture width uses the same calibration as the walls');
+const {draft:reviewedFurniture}=await api(firstHouseBase+'/draft','POST',
+  await js("document.querySelector('#room-house-trace-form').drawingResult()"));
+assert.ok(reviewedFurniture.source.crop);
+const reviewedFurnitureHtml=await (await realFetch(origin+firstHouseBase+'/view?draft='+reviewedFurniture.id,{headers:{cookie}})).text();
+assert.deepEqual(JSON.parse(reviewedFurnitureHtml.match(/window\.__PRESET__=(.*?)<\/script>/)[1]).spec.furniture,[bed]);
+await screenshot('review-house-furniture-overlay');
 await click('[data-action=room-house-trace-assist]');
 await until(()=>js("document.querySelector('[data-house-preview]')?.textContent.includes('deepseek-v4-pro')"),
   'the text-only model labels reviewed geometry and returns an independent preview');
+const furniturePreview=await js("document.querySelector('[data-house-preview] iframe').src");
+const furnitureHtml=await (await realFetch(furniturePreview,{headers:{cookie}})).text();
+const furniturePreset=JSON.parse(furnitureHtml.match(/window\.__PRESET__=(.*?)<\/script>/)[1]);
+assert.deepEqual(furniturePreset.spec.furniture,[bed]);
 assert.equal((await api(houseUrl)).room.housePlan,null);
+outcomes.push('Furniture candidates are scoped to the crop, corrected on the overlay, and only accepted furniture enters the calibrated designer');
 outcomes.push('Vector PDF opens editable wall candidates and scale calibration; text-only DeepSeek Pro receives only approved geometry and text');
 await click('[data-house-preview] [data-action=room-house-setup]');
 await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'return to model selection');

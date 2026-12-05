@@ -2,7 +2,6 @@ import {esc} from './materials.js';
 import {reviewEndpoint} from './classroom-links.js';
 import {readRequirementPage} from './studio-pdf.js';
 import {currentHouseCrop,houseCropFields} from './house-drawing-crop.js';
-import {drawingImage,readHouseDrawingCanvas} from './review-house-drawing.js';
 
 export const houseEndpoint=room=>reviewEndpoint(room.id)+'/versions/'+room.version.id+'/house-plan';
 
@@ -11,7 +10,7 @@ export function houseSetupFields(room,selected,pdfPage,status){
   const source=files.find(file=>file.id===selected)||files[0];
   const configured=status.configured&&status.authorized&&(status.supportsVision||status.houseAiModel);
   const deepseekSite=status.authorized&&status.connectionType==='site'&&status.provider==='deepseek';
-  return `${source?`<form id="room-house-ai-form" class="submission-fields" data-version="${esc(room.version.id)}" data-ai-enabled="${Boolean(configured)}" data-trace-assist="${Boolean(deepseekSite)}">
+  return `${source?`<form id="room-house-ai-form" class="submission-fields" data-version="${esc(room.version.id)}" data-ai-enabled="${Boolean(configured)}" data-trace-assist="${Boolean(deepseekSite)}" data-furniture-enabled="${Boolean(configured||deepseekSite)}">
     <label>本版户型图<select name="fileId" required>${files.map(file=>`<option value="${esc(file.id)}" ${file.id===source.id?'selected':''}>
       ${esc(file.name)}</option>`).join('')}</select></label>
     ${status.houseAiModel?`<label>识图模型<select name="provider">
@@ -60,6 +59,7 @@ export async function houseDraftFromForm(form,room,etag,api){
   let pageImage;
   if(crop){
     output.textContent='正在读取框选区域…';
+    const {drawingImage,readHouseDrawingCanvas}=await import('./review-house-drawing.js');
     const url=reviewEndpoint(room.id)+'/versions/'+room.version.id+'/files/'+file.id;
     const {canvas}=await readHouseDrawingCanvas({file,page,url,crop});
     pageImage=drawingImage(canvas);

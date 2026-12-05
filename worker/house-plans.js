@@ -1,15 +1,17 @@
 import {PRO_DRAWING,drawingCrop,matchesDrawingRun} from './house-pipeline.js';
 import {RoomError,valid} from './concept-revisions.js';
+import {HOUSE_FURNITURE_LABELS} from '../shared/house-furniture.js';
 
 export const HOUSE_KIND='house-plan';
 export const HOUSE_TRACE_KIND='house-trace-assist';
+export const HOUSE_FURNITURE='house-furniture';
+export const FURNITURE_DRAWING='drawing-furniture';
 const string={type:'string'}, number={type:'number'};
 const array=items=>({type:'array',items});
 const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const openingTypes=['door','double','unequal','sliding','folding','pocket','hole','garage','window','slideWindow',
   'floorWindow','highWindow','bay','bayInner','glassWall'];
-const commonFurniture=['bed18','bed15','bed12','nightstand','wardrobe','desk','sofa','lSofa','coffeeTable','tvCabinet',
-  'diningTable','chair','counter','fridge','toilet','vanity','shower','bathtub','washer','plant'];
+const commonFurniture=Object.keys(HOUSE_FURNITURE_LABELS);
 const enumerated=values=>({...string,enum:values});
 export const houseSchema=()=>object({
   name:string,height:number,heightEstimated:{type:'boolean'},scaleEstimated:{type:'boolean'},notes:array(string),
@@ -21,6 +23,14 @@ export const houseSchema=()=>object({
   furniture:array(object({key:enumerated(commonFurniture),at:array(number),rot:number}))
 });
 export const houseTraceSchema=()=>object({labelIndexes:array({type:'integer'}),notes:array(string)});
+export const houseFurnitureSchema=()=>object({furniture:array(object({
+  key:enumerated(commonFurniture),at:array(number),size:array(number),rot:number
+})),notes:array(string)});
+export const houseFurnitureInstructions=[
+  '只识别附图中实际可见的家具和设备，不输出墙线、房间或门窗。CAD 的浅灰色轮廓也可能是家具。按实际符号区分家具、门的开启弧、楼梯、尺寸和轴线。在图上只出现房间标签时，不据此添家具。',
+  '家具类型使用 schema 的 key。每件家具独立记录，餐桌与实际可见的椅子分开。最多 60 件，避免重复。看不清或库里没有对应类型时省略，并在 notes 里简短说明。',
+  'at 为家具中心 [x,y]，使用附图左上 [0,0] 到右下 [1000,1000] 的坐标。size 为物件自身未旋转的 [宽,深]，两个数值均以附图长边的千分之一为单位。rot 为顺时针旋转角度，单位为度，0 度时宽沿水平轴、深沿竖轴。按可见图形估计占位和朝向。'
+].join('\n');
 export const houseTraceInstructions='根据已核对墙线、原图提取的文字和坐标，选择确实是房间名称的文字索引 labelIndexes（从 0 开始）。不要自行给房间命名，不要修改几何。notes 仅列需要核对的少量事项。';
 export const houseInstructions=[
   '执行作品评阅中的户型设计器。根据当前提交版本选中的平面图，生成单层 HouseSpec 草稿。先定位目标平面，再区分实心墙、双线墙与家具、轴网、尺寸引线，忽略图框、标题栏和图例。',
@@ -114,6 +124,24 @@ function normalizedHouseNotes(value){
     .filter(note=>typeof note==='string')
     .map(note=>note.trim().replace(/\s+/g,' ').slice(0,240))
     .filter(Boolean).slice(0,8);
+}
+
+export function validateHouseFurnitureOutput(value,{furnitureDrawingSize:{width,height}}){
+  assert(Array.isArray(value.furniture)&&value.furniture.length<=60,'AI 返回的家具列表无效。');
+  const extent=Math.max(width,height)/1000;
+  const round=n=>Math.round(n*10)/10;
+  const pair=(row,min,max)=>Array.isArray(row)&&row.length===2&&row.every(n=>finite(n,min,max));
+  const furniture=[];
+  for(const item of value.furniture){
+    if(!record(item)||!Object.hasOwn(HOUSE_FURNITURE_LABELS,item.key)||!pair(item.at,0,1000)||
+      !pair(item.size,2,750)||!finite(item.rot,-360,360))continue;
+    const at=[round(item.at[0]*width/1000),round(item.at[1]*height/1000)];
+    const size=item.size.map(n=>round(n*extent));
+    const rot=round((item.rot+360)%360)%360;
+    if(furniture.some(row=>row.key===item.key&&Math.hypot(row.at[0]-at[0],row.at[1]-at[1])<Math.min(...size)*.25))continue;
+    furniture.push({key:item.key,at,size,rot});
+  }
+  return {width,height,furniture,notes:normalizedHouseNotes(value.notes)};
 }
 
 export function reviewedTraceInput(value){

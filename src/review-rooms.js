@@ -486,8 +486,21 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
      const trace=await readDrawingSource({file,page,url,endpoint:houseEndpoint(r),api,progress,pipeline,crop});
      if(trace&&record===current&&form.isConnected){
        trace.assist=trace.method!=='pipeline'&&form.dataset.traceAssist==='true';
-       modal('核对图纸墙线',esc(file.name)+(file.type==='pdf'?' · 第 '+page+' 页':'')+(crop?' · 框选区域':''),drawingEditorMarkup(r,trace),true);
-       mountDrawingEditor(document.querySelector('#room-house-trace-form'),r,trace);
+       trace.furnitureEnabled=form.dataset.furnitureEnabled==='true';
+       modal('核对图纸',esc(file.name)+(file.type==='pdf'?' · 第 '+page+' 页':'')+(crop?' · 框选区域':''),drawingEditorMarkup(r,trace),true);
+       const editor=document.querySelector('#room-house-trace-form');
+       let pageImage;
+       const loadFurniture=async requestId=>{
+         if(record!==current||!editor.isConnected)return null;
+         pageImage??=trace.furnitureImage();
+         const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':current.etag},body:JSON.stringify({
+           requestId,kind:'house-plan',projectId:'final-'+r.id,finalRoomId:r.id,submissionVersionId:r.version.id,
+           houseSource:{fileId:file.id,page,crop,reference,provider:'drawing-furniture',pageImage,
+             canvas:{width:trace.width,height:trace.height}}
+         })});
+         return record===current&&editor.isConnected?run:null;
+       };
+       mountDrawingEditor(editor,r,trace,loadFurniture);
      }
    }catch(error){if(form.isConnected)output.textContent=error.message;throw error;}
    finally{for(const control of controls)control.disabled=false;}

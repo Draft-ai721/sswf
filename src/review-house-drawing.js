@@ -2,6 +2,7 @@ import {esc} from './materials.js';
 import {readRequirementPage} from './studio-pdf.js';
 import {drawingCropBounds,cropDrawingCanvas,cropDrawingEvidence} from './house-drawing-crop.js';
 import {drawingDimension,drawingRoomLabel,drawingToHouseSpec,snapToWall,wallsFromLines} from './house-drawing-geometry.js';
+import {furnitureReviewMarkup,mountFurnitureReview} from './review-house-furniture.js';
 
 const imageLimit=2300000;
 const maxEdge=2400;
@@ -41,6 +42,23 @@ export function drawingImage(canvas){
   }
   if(image.length>=imageLimit)throw Error('图像内容过多，请裁出需要识别的单套户型后上传。');
   return image;
+}
+
+function furnitureImage(source){
+  const canvas=document.createElement('canvas');
+  canvas.width=source.width;canvas.height=source.height;
+  const context=canvas.getContext('2d');
+  context.drawImage(source,0,0);
+  const image=context.getImageData(0,0,canvas.width,canvas.height);
+  // Bring out faint CAD strokes in the model input while keeping white paper white.
+  const contrast=Array.from({length:256},(_,n)=>Math.max(0,255-(255-n)*2.6));
+  for(let i=0;i<image.data.length;i+=4){
+    image.data[i]=contrast[image.data[i]];
+    image.data[i+1]=contrast[image.data[i+1]];
+    image.data[i+2]=contrast[image.data[i+2]];
+  }
+  context.putImageData(image,0,0);
+  return drawingImage(canvas);
 }
 
 export async function runDrawingPipeline({form,room,etag,file,page,reference,api,progress,image,width,height,crop}){
@@ -95,7 +113,8 @@ export async function readDrawingSource({file,page,url,endpoint,api,progress,pip
   const {canvas,pdf}=await readHouseDrawingCanvas({file,page,url,crop,drawingVectors:true});
   const {width,height}=canvas;
   const image=drawingImage(canvas);
-  const base={image,width,height,fileId:file.id,filename:file.name,page,crop,scale:12000/Math.max(width,height),scaleEstimated:true};
+  const base={image,width,height,fileId:file.id,filename:file.name,page,crop,scale:12000/Math.max(width,height),scaleEstimated:true,
+    furnitureImage:()=>furnitureImage(canvas)};
   let walls=wallsFromLines(pdf?.lines||[],width,height,{vector:true});
   let labels=pdf?.labels||[];
   const relevantLabels=rows=>rows.filter(row=>drawingDimension(row.text)||drawingRoomLabel(row.text)).slice(0,60);
@@ -130,13 +149,15 @@ export function drawingEditorMarkup(room,trace){
       <button type="button" class="btn secondary" data-trace-tool="scale" aria-pressed="false">两点定标</button>
       <button type="button" class="btn secondary" data-trace-remove disabled>删除所选墙</button>
       <button type="button" class="btn secondary" data-trace-undo disabled>撤销</button>
+      ${trace.furnitureEnabled?'<button type="button" class="btn secondary" data-furniture-read>识别家具</button><button type="button" class="btn secondary" data-trace-tool="furniture" aria-pressed="false" hidden>摆放家具候选</button>':''}
     </div>
     <div class="house-drawing-board"><svg data-trace-svg viewBox="0 0 ${trace.width} ${trace.height}"
       aria-label="原图与候选墙线" role="img"><image href="${esc(trace.image)}" width="${trace.width}" height="${trace.height}"></image>
-      <g data-trace-layer></g></svg></div>
+      <g data-trace-layer></g><g data-furniture-layer></g></svg></div>
     <p data-trace-status aria-live="polite"></p>
     ${trace.message?`<p>${esc(trace.message)}</p>`:''}
     ${trace.notes?.length?`<details><summary>AI 建模待核对</summary><ul>${trace.notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>`:''}
+    ${furnitureReviewMarkup(trace.furnitureEnabled)}
     <div class="house-drawing-tools">
       <label>定标距离（毫米） <input name="calibrationLength" type="number" min="40" max="200000" step="any" placeholder="在图上选两点"></label>
       <button type="button" class="btn secondary" data-set-trace-scale disabled>应用距离</button>
@@ -152,7 +173,7 @@ export function drawingEditorMarkup(room,trace){
   </form>`;
 }
 
-export function mountDrawingEditor(form,room,trace){
+export function mountDrawingEditor(form,room,trace,loadFurniture){
   const svg=form.querySelector('[data-trace-svg]'),layer=form.querySelector('[data-trace-layer]');
   const status=form.querySelector('[data-trace-status]');
   let walls=structuredClone(trace.walls),mode='select',selected=-1,points=[],drag=null;
@@ -164,7 +185,8 @@ export function mountDrawingEditor(form,room,trace){
   const edge=(a,b,f)=>a.map((n,i)=>n+(b[i]-n)*f);
   function render(){
     const method=trace.method==='pipeline'?'Flash 读图 / Pro 建模':trace.method==='vector'?'PDF 矢量路径':'图像读图';
-    const hint=mode==='draw'?'点墙体起点和终点。':mode==='scale'?'在图上选两个已知距离的点。':walls.length?'点击墙线选中后可拖动端点。蓝色短线是门窗候选。':'可点击「补画墙线」沿底图描出。';
+    const hint=mode==='furniture'?'拖动紫色候选可校正位置。':mode==='draw'?'点墙体起点和终点。':
+      mode==='scale'?'在图上选两个已知距离的点。':walls.length?'点击墙线选中后可拖动端点。蓝色短线是门窗候选。':'可点击「补画墙线」沿底图描出。';
     status.textContent=`${method} · ${walls.length} 段墙 · ${scaleEstimated?'比例估算':'已定标'}。${hint}`;
     const radius=Math.max(6,trace.width*.006);
     layer.innerHTML=walls.map(({a,b,openings},i)=>{
@@ -176,8 +198,9 @@ export function mountDrawingEditor(form,room,trace){
       (points.length===2?line(points[0],points[1],'trace-calibration'):'');
     for(const button of form.querySelectorAll('[data-trace-tool]'))button.setAttribute('aria-pressed',String(button.dataset.traceTool===mode));
     form.querySelector('[data-trace-remove]').disabled=selected<0;
-    form.querySelector('[data-trace-undo]').disabled=!history.length;
+    form.querySelector('[data-trace-undo]').disabled=mode==='furniture'||!history.length;
     form.querySelector('[data-set-trace-scale]').disabled=mode!=='scale'||points.length!==2;
+    furniture.paint();
   }
   const at=event=>{
     const matrix=svg.getScreenCTM();
@@ -185,10 +208,12 @@ export function mountDrawingEditor(form,room,trace){
     const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
     return [Math.max(0,Math.min(trace.width,p.x)),Math.max(0,Math.min(trace.height,p.y))];
   };
+  const furniture=mountFurnitureReview(form,trace,{svg,at,editing:()=>mode==='furniture',load:loadFurniture,
+    activate:()=>{selected=-1;setTool('furniture');render();}});
   form.addEventListener('click',event=>{
     const button=event.target.closest('button');
     if(!button)return;
-    if(button.dataset.traceTool){setTool(button.dataset.traceTool);render();return;}
+    if(button.dataset.traceTool){if(button.dataset.traceTool==='furniture')selected=-1;setTool(button.dataset.traceTool);render();return;}
     if(button.hasAttribute('data-trace-remove')&&selected>=0){checkpoint();walls.splice(selected,1);selected=-1;render();return;}
     if(button.hasAttribute('data-trace-undo')&&history.length){
       ({walls,scale,scaleEstimated}=history.pop());selected=-1;setTool('select');render();return;
@@ -203,7 +228,7 @@ export function mountDrawingEditor(form,room,trace){
     }
   });
   svg.addEventListener('pointerdown',event=>{
-    if(event.button!==0)return;
+    if(event.button!==0||mode==='furniture')return;
     const p=at(event);if(!p)return;
     if(mode==='draw'||mode==='scale'){
       if(points.length===2)points=[];
@@ -244,7 +269,7 @@ export function mountDrawingEditor(form,room,trace){
   svg.addEventListener('pointercancel',()=>endDrag(true));
   form.drawingResult=()=>({
     spec:drawingToHouseSpec({name:room.title,walls,scale,height:form.elements.height.valueAsNumber||2800,
-      heightEstimated:!form.elements.height.value,labels:trace.labels}),
+      heightEstimated:!form.elements.height.value,labels:trace.labels,furniture:furniture.confirmed()}),
     drawing:{fileId:trace.fileId,page:trace.page,crop:trace.crop,scaleEstimated,pipelineRunId:trace.pipelineRunId},
     labels:trace.labels.map(row=>({name:row.text,at:row.at.map(n=>Math.round(n*scale*10)/10)}))
   });

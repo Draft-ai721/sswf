@@ -1,6 +1,6 @@
 import {requirementAreas} from '../shared/program-requirements.js';
 import {HOUSE_FLASH_READ,HOUSE_PRO_BUILD,FLASH_DRAWING,PRO_DRAWING,drawingPipelineProviders,drawingCanvasSize,matchesDrawingRun} from './house-pipeline.js';
-import {HOUSE_KIND,HOUSE_TRACE_KIND,houseSource,publishedHouse,reviewedTraceInput} from './house-plans.js';
+import {HOUSE_KIND,HOUSE_TRACE_KIND,HOUSE_FURNITURE,FURNITURE_DRAWING,houseSource,publishedHouse,reviewedTraceInput} from './house-plans.js';
 import {previewConceptOption} from './concept-skill.js';
 import {previewTraceOption,studyEvidence} from './studio-skill-tools.js';
 import {AUDIT_SKILL,COMPARE_SKILL,CONCEPT_SKILL,STUDIO_SKILL_LABELS,TRACE_SKILL} from '../shared/studio-skills.js';
@@ -211,10 +211,12 @@ const houseTask=data.kind===HOUSE_KIND;
 const houseProvider=houseTask?data.houseSource?.provider:undefined;
 if(houseTask&&(!data.finalRoomId||!id(data.submissionVersionId)||!data.houseSource||
    typeof data.houseSource.reference!=='string'||data.houseSource.reference.length>700||
-   (houseProvider!==undefined&&!['openai','deepseek-pro',...drawingPipelineProviders].includes(houseProvider)))){
+   (houseProvider!==undefined&&!['openai','deepseek-pro',FURNITURE_DRAWING,...drawingPipelineProviders].includes(houseProvider)))){
  throw new AiError('请选择本版户型图、页码和有效的尺寸依据。',400,'house_source_invalid');
 }
-const drawingStage=houseProvider===FLASH_DRAWING?HOUSE_FLASH_READ:houseProvider===PRO_DRAWING?HOUSE_PRO_BUILD:null;
+const drawingStage=houseProvider===FURNITURE_DRAWING?HOUSE_FURNITURE:
+  houseProvider===FLASH_DRAWING?HOUSE_FLASH_READ:houseProvider===PRO_DRAWING?HOUSE_PRO_BUILD:null;
+const drawingImageStage=drawingStage===HOUSE_FLASH_READ||drawingStage===HOUSE_FURNITURE;
 let finalRoom=null,finalSnapshot=null,courseReview=null,houseInput=null,reviewedTrace=null,drawingEvidence=null;
 if(data.finalRoomId){
  if((data.kind!=='review'&&!houseTask)||!id(data.finalRoomId)||data.projectId!=='final-'+data.finalRoomId)throw new AiError('作品评阅请求无效。',400,'bad_final');
@@ -240,7 +242,7 @@ if(data.finalRoomId){
      if(houseProvider==='deepseek-pro'){
        reviewedTrace=reviewedTraceInput(data.houseSource.trace);
        houseInput.traceHash=await hash(JSON.stringify(reviewedTrace));
-     }else if(drawingStage===HOUSE_FLASH_READ){
+     }else if(drawingImageStage){
        houseInput.canvas=drawingCanvasSize(data.houseSource.canvas);
        const image=data.houseSource.pageImage;
        reviewImageBytes(image,2300000);
@@ -280,7 +282,11 @@ if(houseTask){
    if(!c.managed||c.provider!=='deepseek')throw new AiError('图纸标注协助需要启用站点 DeepSeek。',503,'house_provider_unavailable');
    c={...c,model:'deepseek-v4-pro'};
  }
- if(drawingStage){
+ if(drawingStage===HOUSE_FURNITURE){
+   c=houseVisionConfig(env,c)||c;
+   if(!c.vision&&c.managed&&c.provider==='deepseek')c={...c,model:'deepseek-flash',vision:true};
+   if(!c.vision)throw new AiError('识别家具需要支持图片的 AI 模型。',400,'house_vision_required');
+ }else if(drawingStage){
    if(!c.managed||c.provider!=='deepseek')throw new AiError('两段式读图需要启用站点 DeepSeek。',503,'house_provider_unavailable');
    c={...c,model:drawingStage===HOUSE_FLASH_READ?'deepseek-flash':'deepseek-v4-pro'};
  }
@@ -327,11 +333,12 @@ let prepared,thread={};if(data.kind==='followup'){
    const sources=[{id:houseSourceId,label:filename,fileId,page,readStatus:'text-extraction',text:'Flash 提取的墙线坐标和图纸标注。'}];
    thread.houseSource=houseInput;
    prepared={context:{houseSourceId,sources,reference,drawingEvidence},attachments:[],views:[]};
- }else if(drawingStage===HOUSE_FLASH_READ){
+ }else if(drawingImageStage){
    const {fileId,filename,page,reference,canvas,crop}=houseInput,houseSourceId='house-drawing';
    const sources=[{id:houseSourceId,label:filename,fileId,page,readStatus:'content',text:crop?'作者框出的目标平面。仅依据这张裁选图识别。':'所选图纸页的高清图像。'}];
    thread.houseSource=houseInput;
-   prepared={context:{houseSourceId,sources,reference,drawingSize:canvas,drawingCrop:crop},
+   const drawingContext=drawingStage===HOUSE_FURNITURE?{furnitureDrawingSize:canvas}:{drawingSize:canvas};
+   prepared={context:{houseSourceId,sources,reference,...drawingContext,drawingCrop:crop},
      attachments:[{type:'input_image',detail:'high',image_url:data.houseSource.pageImage}],views:[]};
  }else if(reviewedTrace){
    const {fileId,filename,page}=houseInput,houseSourceId='house-drawing';
