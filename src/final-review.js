@@ -172,6 +172,7 @@ export function finalDesk(room,{selected,tab,material,aiBusy,pdfPage,comparison,
     .map(row=>`<dt>${esc(row.label)}${row.score!==null?' · '+row.score+'/5':''}</dt><dd>${esc(row.note)}</dd>`).join('')}</dl>`:'';
   const verdicts=(room.verdicts||[]).map(v=>`<article class="evaluation"><small>${esc(v.author)} · ${esc(v.decision)} · ${date(v.createdAt)}</small><p>${esc(v.text)}</p>${rubric(v)}</article>`).join('');
   const result=room.aiReview,canRequestAi=owner||reviewer&&room.classroom;
+  const aiFailure=canRequestAi&&room.aiReviewFailure&&!aiBusy?`<p class="work-empty" role="status">上次生成失败。 ${esc(room.aiReviewFailure.error||'服务暂未完成点评，请重试。')}</p>`:'';
   const list=(label,rows)=>rows?.length?`<h3>${label}</h3><ul>${rows.map(text=>`<li>${esc(text)}</li>`).join('')}</ul>`:'';
   const ai=result?`<small>${esc(result.provider)} · ${esc(result.model)}</small><p>${esc(result.summary)}</p>
     ${result.coverage?.length?`<details><summary>本次材料读取范围</summary><ul>${result.coverage.map(row=>`<li>${esc(row.name)} · ${esc(coverageText(row))}</li>`).join('')}</ul></details>`:''}
@@ -199,7 +200,7 @@ export function finalDesk(room,{selected,tab,material,aiBusy,pdfPage,comparison,
     <div class="desk-columns"><section class="desk-sheet"><nav class="sheet-tabs" aria-label="作品材料">${tabs.map(([id,name])=>`<button aria-pressed="${id===active}" data-action="room-material" data-id="${esc(id)}">${esc(name)}</button>`).join('')}</nav>
     ${canCompare?`<button class="btn text" data-action="room-final-compare" data-id="${esc(file.id)}">${comparison?'关闭上一版对照':'对照上一版模型'}</button>`:''}${compare}${retry}${owner&&file?.type==='skp'&&file.conversion?.status==='ready'?`<button class="btn text" data-action="room-remember-view" data-id="${esc(file.id)}">记住此版视角</button>`:''}</section>
     <aside class="desk-feedback"><nav class="work-tabs" aria-label="评阅内容">${[['teacher','教师审查'],['ai','AI 点评'],['history','提交记录']].map(([id,name])=>`<button aria-pressed="${tab===id}" data-action="room-final-tab" data-id="${id}">${name}</button>`).join('')}</nav>
-    ${tab==='history'?history+`<h3>V${version.number} 修订说明</h3><p>${esc(version.note||'首次提交')}</p>`+reviewHistory:tab==='ai'?ai:
+    ${tab==='history'?history+`<h3>V${version.number} 修订说明</h3><p>${esc(version.note||'首次提交')}</p>`+reviewHistory:tab==='ai'?aiFailure+ai:
       `${reviewer?'<button class="btn primary" data-action="room-final-verdict">发布本版总评</button>':''}${canComment?'<button class="btn text" data-action="room-comment" data-id="project">添加意见</button>':''}${verdicts||`<p class="work-empty">${version.number===1?'待评阅':'待复核'}</p>`}${comments}`}
     <button class="btn text" data-action="room-refresh">刷新评阅记录</button></aside></div></section>`;
 }

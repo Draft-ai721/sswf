@@ -132,17 +132,32 @@ export async function publishedReviewRuns(bucket,room,versionId){
   return entries;
 }
 
-export async function publishedReviewRun(bucket,room,versionId,entry){
+async function reviewRun(bucket,room,versionId,entry){
   const raw=await bucket.get((entry.readerPrefix||room.ownerPrefix)+'ai/runs/'+entry.id+'.json');
   const run=raw&&await raw.json();
-  return run?.finalRoomId===room.id&&(run.submissionVersionId||room.version.id)===versionId&&run.status==='succeeded'?run:null;
+  return run?.kind==='review'&&run.finalRoomId===room.id&&(run.submissionVersionId||room.version.id)===versionId?run:null;
 }
 
-export async function finalAiResult(bucket,room,versionId=room.version.id){
+export async function publishedReviewRun(bucket,room,versionId,entry){
+  const run=await reviewRun(bucket,room,versionId,entry);
+  return run?.status==='succeeded'?run:null;
+}
+
+export async function finalAiState(bucket,room,versionId,viewerPrefix){
+  const state={aiReview:null};
+  let ownRunSeen=!viewerPrefix;
   for(const entry of await publishedReviewRuns(bucket,room,versionId)){
-    const run=await publishedReviewRun(bucket,room,versionId,entry);
+    if(state.aiReview&&ownRunSeen)break;
+    const own=(entry.readerPrefix||room.ownerPrefix)===viewerPrefix;
+    if(state.aiReview&&!own)continue;
+    const run=await reviewRun(bucket,room,versionId,entry);
     if(!run)continue;
-    return {id:run.id,submissionVersionId:versionId,provider:run.provider,model:run.model,createdAt:run.createdAt,
+    if(!ownRunSeen&&own){
+      ownRunSeen=true;
+      if(run.status==='failed')state.aiReviewFailure={id:run.id,error:run.error,code:run.errorCode,at:run.completedAt};
+    }
+    if(run.status!=='succeeded'||state.aiReview)continue;
+    state.aiReview={id:run.id,submissionVersionId:versionId,provider:run.provider,model:run.model,createdAt:run.createdAt,
       summary:run.output.summary,strengths:run.output.strengths,missingMaterials:run.output.missingMaterials,
       teacherQuestions:run.output.teacherQuestions,coverage:run.coverage||[],comments:run.output.comments.map(c=>{
         const source=run.sources.find(s=>s.id===c.sourceId),modelView=run.views?.find(v=>v.id===c.sourceId);
@@ -150,5 +165,5 @@ export async function finalAiResult(bucket,room,versionId=room.version.id){
           ...(modelView?{modelViewId:modelView.id,resultId:modelView.resultId,camera:modelView.camera}:{})};
       })};
   }
-  return null;
+  return state;
 }

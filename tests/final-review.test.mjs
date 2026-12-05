@@ -73,10 +73,10 @@ test('Standalone submissions enforce ownership, retry safety, teacher conclusion
   assert.equal((await call('teacher',path)).status,403);
 });
 
-test('Final AI reviews use submitted evidence, are billed once per request, and expose no private project state',async()=>{
+test('Final AI reviews recover usable evidence and keep failed attempts private',async()=>{
   const bucket=new Bucket(),originalFetch=globalThis.fetch;
   const env={BUCKET:bucket,AI_PROVIDER:'deepseek',DEEPSEEK_API_KEY:'test-final-key',AI_ALLOWED_EMAILS:'student@example.test'};
-  let calls=0;
+  let calls=0,modelReply='normal';
   const call=(user,path,method='GET',body,tag)=>api(new Request('https://studio.test'+path,{method,headers:{
     'oai-authenticated-user-id':user,'oai-authenticated-user-email':user+'@example.test',...(tag?{'If-Match':tag}:{})
   },body:body===undefined?undefined:body instanceof Uint8Array?body:JSON.stringify(body)}),env);
@@ -89,10 +89,19 @@ test('Final AI reviews use submitted evidence, are billed once per request, and 
       assert.equal(url,'https://api.deepseek.com/chat/completions');calls++;
       const context=JSON.parse(JSON.parse(options.body).messages[1].content);
       assert.equal(context.sources.find(s=>s.id.startsWith('extracted-')).text,'提交展板以庭院组织公共空间。');
-      return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({summary:'请补入口图。',comments:[{
+      if(modelReply==='failure')return Response.json({error:{message:'upstream private detail'}},{status:503});
+      const comment={
         title:'入口关系需要依据',dimension:'论据支撑',priority:0,sourceId:'brief',quote:'阅览亭',kind:'依据不足',
         evidence:'提交件说明了庭院关系。',need:'入口图。',suggestion:'补图。',question:'如何到达？'
-      }]})}}],usage:{prompt_tokens:10,completion_tokens:10}});
+      };
+      const comments=modelReply==='mixed'?[comment,
+        {...comment,sourceId:context.sources.find(s=>s.id.startsWith('extracted-')).id,quote:'庭院组织公共空间，',kind:'可直接观察'},
+        {...comment,sourceId:'invalid-model-source',title:'无法核对的意见'}
+      ]:[comment];
+      const json=JSON.stringify({summary:'请补入口图。',comments});
+      const fence=String.fromCharCode(96).repeat(3);
+      return Response.json({choices:[{finish_reason:'stop',message:{content:modelReply==='mixed'?fence+'json\n'+json+'\n'+fence:json}}],
+        usage:{prompt_tokens:10,completion_tokens:10}});
     };
     const file=(await good('student','/api/final-files?name=board.pdf','POST',new TextEncoder().encode('%PDF-1.4 real'))).file;
     const room=await good('student','/api/review-rooms','POST',{kind:'final',title:'阅览亭',files:[{id:file.id,extractedText:'提交展板以庭院组织公共空间。'}]});
@@ -109,6 +118,27 @@ test('Final AI reviews use submitted evidence, are billed once per request, and 
     assert.equal(bucket.data.has('users/student/state.json'),false);
     assert.equal((await call('student','/api/ai/runs/final-ai/apply','POST',{})).status,400);
     assert.equal((await call('other','/api/ai/runs/final-ai')).status,404);
+    modelReply='mixed';
+    const mixed=(await good('student','/api/ai/generate','POST',{...data,requestId:'final-ai-mixed'},room.etag)).run;
+    assert.equal(mixed.output.comments.length,2);
+    assert.equal(mixed.output.comments[0].quote,'阅览亭');
+    assert.equal(mixed.output.comments[1].quote,'');
+    assert.equal(mixed.output.comments[1].kind,'依据不足');
+    assert.match(mixed.output.missingMaterials[0],/无法关联/);
+    modelReply='failure';
+    const path='/api/review-rooms/'+room.room.id;
+    const failure=await call('student','/api/ai/generate','POST',{...data,requestId:'final-ai-failed'},room.etag);
+    assert.equal(failure.status,502);
+    assert.equal((await failure.json()).code,'provider_error');
+    const current=(await good('student',path)).room;
+    assert.equal(current.aiReview.id,mixed.id);
+    assert.equal(current.aiReviewFailure.code,'provider_error');
+    assert.doesNotMatch(JSON.stringify(current.aiReviewFailure),/private detail/);
+    const invite=await good('student',path+'/invites','POST',{role:'reviewer',perspective:'教师',email:'teacher@example.test',days:7},room.etag);
+    await good('teacher','/api/review-rooms/accept','POST',{token:invite.inviteUrl.split('/invite/')[1]});
+    const teacher=(await good('teacher',path)).room;
+    assert.equal(teacher.aiReview.id,mixed.id);
+    assert.equal(teacher.aiReviewFailure,undefined);
   }finally{globalThis.fetch=originalFetch}
 });
 

@@ -5,7 +5,7 @@ import {findMentor} from './mentors.js';
 import {classroomGrant} from './classrooms.js';
 import {courseTemplate} from './course-templates.js';
 import {makeReviewRubric} from '../shared/review-rubric.js';
-import {createFinalSubmission,addFinalVersion,finalAiResult,finalLatest,finalVersion,finalEntryVersion,finalVerdicts,finalVerdictHistory,reviewImageBytes,publishedReviewRuns,publishedReviewRun} from './final-submissions.js';
+import {createFinalSubmission,addFinalVersion,finalAiState,finalLatest,finalVersion,finalEntryVersion,finalVerdicts,finalVerdictHistory,reviewImageBytes,publishedReviewRuns,publishedReviewRun} from './final-submissions.js';
 const json=(x,status=200)=>new Response(JSON.stringify(x),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
 const required=(s,max)=>{if(typeof s!=='string'||!s.trim()||s.length>max)throw new RoomError('请填写有效内容，且不要超过长度限制。');return s.trim()};
 async function read(b,k){const r=await b.get(k);return r?{value:await r.json(),etag:r.etag}:null}
@@ -243,7 +243,7 @@ try{
    const requested=u.searchParams.get('version');
    const versionId=requireVersion(requested==='latest'?(grant?.latest||finalLatest(room)):requested||grant?.latest||room.version.id);
    const view=await renderView(versionId);
-   if(!concept)view.aiReview=await finalAiResult(b,room,view.version.id);
+   if(!concept)Object.assign(view,await finalAiState(b,room,view.version.id,role==='owner'||grant?.role==='reviewer'?prefix:null));
    return json({room:view,etag:old.etag});
  }
  if(['files','models'].includes(m[2])&&request.method==='GET'){

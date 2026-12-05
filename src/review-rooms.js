@@ -23,6 +23,7 @@ import {canMarkDrawing,drawingPin,drawingRegionToggle,mountDrawingMarks} from '.
 const roles={owner:'项目所有者',reviewer:'受邀评审者',viewer:'只读访客'};
 export function createReviewRooms({api,project,projects,save,etag,replaceState,modal,toast,render,closeModal,account=()=>'',captureForSubmission}){
  let closePdf=null,pdfPage=1,finalTab='teacher', aiPending=new Set(), navigation=0;
+ const aiRequests=new Map();
  const replyViews=new Map(),aiViews=new Map();
  const viewKey=(room,version,file)=>[room,version,file].join('/');
  const storedKey=(room,version,file)=>'studio-review-view/'+encodeURIComponent(account())+'/'+viewKey(room,version,file);
@@ -357,14 +358,24 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    if(aiPending.has(pending))return;
    aiPending.add(pending);render();
    const scope=JSON.stringify([pdfSelections?.map(row=>[row.fileId,...row.pages.map(page=>page.page)]),views.map(row=>[row.fileId,row.camera])]);
-   const key='final-ai-'+pending+'-'+scope,requestId=sessionStorage.getItem(key)||crypto.randomUUID();sessionStorage.setItem(key,requestId);
+   const key='final-ai-'+pending+'-'+scope;
+   const forget=()=>{
+     aiRequests.delete(key);
+     try{sessionStorage.removeItem(key)}catch{/* The active tab still tracks the request. */}
+   };
    try{
+     let requestId=aiRequests.get(key);
+     try{requestId??=sessionStorage.getItem(key)}catch{/* Storage can be disabled. */}
+     requestId??=crypto.randomUUID();
+     aiRequests.set(key,requestId);
+     try{sessionStorage.setItem(key,requestId)}catch{/* The active tab still tracks the request. */}
      const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':original.etag},body:JSON.stringify({
        kind:'review',projectId:'final-'+r.id,finalRoomId:r.id,submissionVersionId:r.version.id,requestId,views,pdfSelections,classroom:r.classroom
      })});
-     if(run.status==='failed'){sessionStorage.removeItem(key);throw Error(run.error||'生成失败，请重试。')}
+     if(run.status==='failed'){forget();throw Error(run.error||'生成失败，请重试。')}
      if(run.status==='running')toast('任务仍在处理，稍后可刷新查看。');
-   }catch(error){if(error.status)sessionStorage.removeItem(key);throw error}
+     if(run.status==='succeeded')forget();
+   }catch(error){if(error.status)forget();throw error}
    finally{aiPending.delete(pending);if(record?.room.id===r.id&&record.room.version.id===r.version.id&&!readingRevision)await selectFinalVersion(r.version.id,true)}
  }
  async function action(a,b){
