@@ -3,12 +3,54 @@ const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 export const drawingRoomLabel=text=>/客厅|起居|餐厅|卧室|主卧|次卧|厨房|卫生间|书房|阳台|储藏|bath(?:room)?|living|kitchen|bedroom|study|balcony/i.test(text);
 export const drawingDimension=text=>/^\d{3,6}(?:\.\d+)?\s*(?:mm|毫米)?$|^\d{1,3}(?:\.\d+)?\s*(?:m|米)$/i.test(text);
 
-export function wallsFromLines(lines,width,height){
-  const extent=Math.max(width,height),minLength=Math.max(16,extent*.035);
-  const maxThickness=Math.max(6,extent*.042);
+function unpairedSpans(from,to,occupied){
+  let spans=[[from,to]];
+  for(const [a,b] of occupied){
+    spans=spans.flatMap(([start,end])=>{
+      if(a>=end||b<=start)return [[start,end]];
+      const remaining=[];
+      if(start<a)remaining.push([start,a]);
+      if(b<end)remaining.push([b,end]);
+      return remaining;
+    });
+  }
+  return spans;
+}
+
+function vectorEdgePairs(rows,axis,extent,minLength,maxThickness){
+  const pairs=[],walls=[];
+  const occupied=rows.map(()=>[]);
+  const minThickness=Math.max(2.5,extent*.0025);
+  for(const [i,edge] of rows.entries()){
+    for(let j=i+1;j<rows.length;j++){
+      const other=rows[j],t=Math.abs(edge.at-other.at);
+      if(t<minThickness||t>maxThickness)continue;
+      const from=Math.max(edge.from,other.from),to=Math.min(edge.to,other.to);
+      const outline=edge.path!==undefined&&edge.path===other.path;
+      if(outline&&edge.direction===other.direction)continue;
+      const minSpan=Math.max(minLength,t*1.7);
+      if(to-from<minSpan||(!outline&&to-from<Math.min(edge.to-edge.from,other.to-other.from)*.65))continue;
+      pairs.push({i,j,t,from,to,at:(edge.at+other.at)/2,outline,minSpan});
+    }
+  }
+  pairs.sort((a,b)=>Number(b.outline)-Number(a.outline)||a.t-b.t||(b.to-b.from)-(a.to-a.from));
+  for(const {i,j,t,from,to,at,minSpan} of pairs){
+    for(const [start,end] of unpairedSpans(from,to,[...occupied[i],...occupied[j]])){
+      if(end-start<minSpan)continue;
+      occupied[i].push([start,end]);occupied[j].push([start,end]);
+      walls.push({a:axis?[at,start]:[start,at],b:axis?[at,end]:[end,at],t,openings:[]});
+    }
+  }
+  return walls;
+}
+
+export function wallsFromLines(lines,width,height,{vector=false}={}){
+  const extent=Math.max(width,height);
+  const minLength=vector?Math.max(7,extent*.012):Math.max(16,extent*.035);
+  const maxThickness=Math.max(6,extent*(vector ? .025 : .042));
   const wide=[];
   const axes=[[],[]];
-  for(const {a,b,stroke=0} of lines){
+  for(const {a,b,stroke=0,path} of lines){
     const length=distance(a,b);
     if(!Number.isFinite(length)||length<minLength)continue;
     if(stroke>=Math.max(3,extent*.002)&&stroke<=maxThickness&&length>=stroke*3){
@@ -19,11 +61,15 @@ export function wallsFromLines(lines,width,height){
       const other=1-axis;
       if(Math.abs(a[other]-b[other])>Math.max(2,length*.02))continue;
       const from=Math.min(a[axis],b[axis]),to=Math.max(a[axis],b[axis]),at=(a[other]+b[other])/2;
-      axes[axis].push({from,to,at});
+      axes[axis].push({from,to,at,path,direction:Math.sign(b[axis]-a[axis])});
     }
   }
   for(let axis=0;axis<2;axis++){
     const rows=axes[axis].sort((a,b)=>(b.to-b.from)-(a.to-a.from)).slice(0,360);
+    if(vector){
+      wide.push(...vectorEdgePairs(rows,axis,extent,minLength,maxThickness));
+      continue;
+    }
     const used=new Set();
     for(const [i,line] of rows.entries()){
       if(used.has(i))continue;

@@ -485,7 +485,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
      }
      const trace=await readDrawingSource({file,page,url,endpoint:houseEndpoint(r),api,progress,pipeline,crop});
      if(trace&&record===current&&form.isConnected){
-       trace.assist=!pipeline&&form.dataset.traceAssist==='true';
+       trace.assist=trace.method!=='pipeline'&&form.dataset.traceAssist==='true';
        modal('核对图纸墙线',esc(file.name)+(file.type==='pdf'?' · 第 '+page+' 页':'')+(crop?' · 框选区域':''),drawingEditorMarkup(r,trace),true);
        mountDrawingEditor(document.querySelector('#room-house-trace-form'),r,trace);
      }

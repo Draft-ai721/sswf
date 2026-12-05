@@ -23,10 +23,10 @@ export function houseSetupFields(room,selected,pdfPage,status){
     ${houseCropFields()}
     <label>已知尺寸或层高（选填）<textarea name="reference" rows="2" maxlength="700" placeholder="例如，客厅开间 4200 毫米，层高 2800 毫米"></textarea></label>
     <div class="row">
-      ${deepseekSite?'<button class="btn primary" type="button" data-action="room-house-pipeline">Flash 读图 → Pro 建模</button>':''}
-      <button class="btn ${deepseekSite?'secondary':'primary'}" type="button" data-action="room-house-trace">读取图纸并核对墙线</button>
+      <button class="btn primary" type="button" data-action="room-house-trace">读取图纸并核对墙线</button>
+      ${deepseekSite?'<button class="btn secondary" type="button" data-action="room-house-pipeline">读取图纸 · 可用 AI 辅助</button>':''}
       ${configured?'<button class="btn secondary" type="submit">用站点 AI 生成预览</button>':''}
-    </div>${deepseekSite?'<small>Flash 读取所选图纸，Pro 整理墙线和房间。两步各计一次 AI 调用，先显示叠图供你校正。</small>':''}
+    </div>${deepseekSite?'<small>矢量 PDF 优先按原始坐标定位墙线。扫描图或矢量线不足时，AI 辅助由 Flash 读图、Pro 整理，每步计一次调用。</small>':''}
     <output aria-live="polite"></output>
   </form>`:'<p>可在修订版中提交户型图片或 PDF。</p>'}
   <details ${!source||!configured?'open':''}><summary>导入已有 HouseSpec</summary>

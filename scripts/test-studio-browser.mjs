@@ -1354,7 +1354,13 @@ outcomes.push('AI compares the chosen left and right options with canvas evidenc
 
 await writeFile(dir+'/house-review.pdf',pdfFixture([
   'BT /F1 16 Tf 40 700 Td (Project statement) Tj ET',
-  '4 w 90 360 360 240 re S 270 360 m 270 512 l S 270 560 m 270 600 l S BT /F1 14 Tf 100 620 Td (6000) Tj ET BT /F1 12 Tf 126 425 Td (Living) Tj ET 490 365 95 225 re S BT /F1 12 Tf 492 610 Td (North tower) Tj ET'
+  '0.12 w 90 360 360 240 re S 270 360 m 270 512 l S 270 560 m 270 600 l S BT /F1 14 Tf 100 620 Td (6000) Tj ET BT /F1 12 Tf 126 425 Td (Living) Tj ET 490 365 95 225 re S BT /F1 12 Tf 492 610 Td (North tower) Tj ET',
+  ['0.12 w 0.86 G',
+    ...Array.from({length:660},(_,i)=>`${98+i%30*10} ${370+Math.floor(i/30)*10} 9 8 re S`),
+    '0.5 G 96 636 320 8 re S 0.0 G 90 360 360 240 re S 94 364 352 232 re S',
+    '268 364 4 232 re S 490 365 95 225 re S 494 369 87 217 re S',
+    'BT /F1 14 Tf 100 620 Td (6000) Tj ET BT /F1 12 Tf 126 425 Td (Living) Tj ET',
+    'BT /F1 12 Tf 492 580 Td (Kitchen) Tj ET'].join('\n')
 ]));
 await js("location.hash='#/final-new'");
 await until(()=>js("!!document.querySelector('#final-submit-form')"),'house-plan independent review form');
@@ -1422,13 +1428,24 @@ assert.equal((await api(houseUrl)).room.housePlan,null);
 outcomes.push('A two-building PDF can be cropped to one floor plan; Flash receives that crop, Pro reuses its scoped evidence, and the draft records the crop');
 await click('[data-house-preview] [data-action=room-house-setup]');
 await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'return to local drawing extraction');
-await chooseHousePage();
-await click('[data-action=room-house-trace]');
+await js("document.querySelector('#room-house-ai-form').elements.page.value='3'");
+await selectSingleFloor();
+const callsBeforeVectors=modelCalls;
+await click('[data-action=room-house-pipeline]');
 await until(()=>js("document.querySelector('[data-trace-status]')?.textContent.includes('PDF 矢量路径')"),
-  'vector PDF wall candidates appear on the selected page');
+  'the cropped vector path is used before AI for a dense CAD drawing');
+assert.equal(modelCalls,callsBeforeVectors);
 const pdfWallCount=await js("document.querySelectorAll('[data-trace-layer] .trace-wall').length");
-assert.ok(pdfWallCount>=4);
+assert.equal(pdfWallCount,5);
+const leftWall=await js(`(()=>{
+  const svg=document.querySelector('[data-trace-svg]');
+  const x=[...svg.querySelectorAll('.trace-wall')].filter(line=>line.x1.baseVal.value===line.x2.baseVal.value)
+    .map(line=>line.x1.baseVal.value/svg.viewBox.baseVal.width);
+  return Math.min(...x);
+})()`);
+assert.ok(Math.abs(leftWall-.065)<.01,'vector wall is aligned to the cropped image');
 assert.match(await js("document.querySelector('#room-house-trace-form details').textContent"),/6000.*Living/);
+assert.doesNotMatch(await js("document.querySelector('#room-house-trace-form details').textContent"),/Kitchen/);
 async function pickTrace(x,y){
   const point=await js(`(()=>{const svg=document.querySelector('[data-trace-svg]');const box=svg.viewBox.baseVal;
     const p=new DOMPoint(box.width*${x},box.height*${y}).matrixTransform(svg.getScreenCTM());

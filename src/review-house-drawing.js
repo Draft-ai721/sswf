@@ -1,6 +1,6 @@
 import {esc} from './materials.js';
 import {readRequirementPage} from './studio-pdf.js';
-import {cropDrawingCanvas} from './house-drawing-crop.js';
+import {drawingCropBounds,cropDrawingCanvas,cropDrawingEvidence} from './house-drawing-crop.js';
 import {drawingDimension,drawingRoomLabel,drawingToHouseSpec,snapToWall,wallsFromLines} from './house-drawing-geometry.js';
 
 const imageLimit=2300000;
@@ -25,10 +25,12 @@ async function imageCanvas(url,edge){
 export async function readHouseDrawingCanvas({file,page,url,crop,drawingVectors=false}){
   const edge=crop?3400:maxEdge;
   const pdf=file.type==='pdf'?await readRequirementPage(url,page,{
-    maxEdge:edge,maxScale:crop?6:5,drawingVectors:drawingVectors&&!crop
+    maxEdge:edge,maxScale:crop?6:5,drawingVectors
   }):null;
   const full=pdf?.canvas||await imageCanvas(url,edge);
-  return {canvas:crop?cropDrawingCanvas(full,crop,maxEdge):full,pdf};
+  if(!crop)return {canvas:full,pdf};
+  const evidence=pdf&&drawingVectors?cropDrawingEvidence(pdf,drawingCropBounds(full,crop,maxEdge)):pdf;
+  return {canvas:cropDrawingCanvas(full,crop,maxEdge),pdf:evidence};
 }
 
 export function drawingImage(canvas){
@@ -90,35 +92,34 @@ export async function runDrawingPipeline({form,room,etag,file,page,reference,api
 
 export async function readDrawingSource({file,page,url,endpoint,api,progress,pipeline,crop}){
   progress(file.type==='pdf'?'正在读取所选 PDF 页…':'正在打开原图…');
-  const {canvas,pdf}=await readHouseDrawingCanvas({file,page,url,crop,drawingVectors:!pipeline});
+  const {canvas,pdf}=await readHouseDrawingCanvas({file,page,url,crop,drawingVectors:true});
   const {width,height}=canvas;
   const image=drawingImage(canvas);
   const base={image,width,height,fileId:file.id,filename:file.name,page,crop,scale:12000/Math.max(width,height),scaleEstimated:true};
+  let walls=wallsFromLines(pdf?.lines||[],width,height,{vector:true});
+  let labels=pdf?.labels||[];
+  const relevantLabels=rows=>rows.filter(row=>drawingDimension(row.text)||drawingRoomLabel(row.text)).slice(0,60);
+  if(walls.length>=3)return {...base,walls,labels:relevantLabels(labels),method:'vector'};
   if(pipeline){
     const run=await pipeline({image,width,height});
     if(!run)return null;
     if(run.output.width!==width||run.output.height!==height)throw Error('AI 建模结果与底图尺寸不一致，请重新打开图纸。');
     return {...base,walls:run.output.walls,labels:run.output.labels,notes:run.output.notes,method:'pipeline',pipelineRunId:run.id};
   }
-  let walls=wallsFromLines(pdf?.lines||[],width,height);
-  let labels=pdf?.labels||[];
-  let method=walls.length>=3?'vector':'raster',message='';
-  if(method==='raster'){
-    progress('正在提取墙线和标注…');
-    try{
-      const {trace}=await api(endpoint+'/trace',{method:'POST',body:JSON.stringify({fileId:file.id,page,crop,image})});
-      if(trace.width!==width||trace.height!==height)throw Error('识别结果与底图尺寸不一致。');
-      const rasterLines=trace.segments.map(([ax,ay,bx,by])=>({a:[ax,ay],b:[bx,by]}));
-      walls=trace.walls.length>=3?trace.walls:wallsFromLines(rasterLines,width,height);
-      if(!walls.length)walls=trace.walls;
-      labels=labels.length?labels:trace.labels;
-    }catch(error){
-      if([401,403,404,409].includes(error.status))throw error;
-      message=error.message;
-    }
+  let message='';
+  progress('正在提取墙线和标注…');
+  try{
+    const {trace}=await api(endpoint+'/trace',{method:'POST',body:JSON.stringify({fileId:file.id,page,crop,image})});
+    if(trace.width!==width||trace.height!==height)throw Error('识别结果与底图尺寸不一致。');
+    const rasterLines=trace.segments.map(([ax,ay,bx,by])=>({a:[ax,ay],b:[bx,by]}));
+    const rasterWalls=trace.walls.length>=3?trace.walls:wallsFromLines(rasterLines,width,height);
+    if(rasterWalls.length>=walls.length)walls=rasterWalls.length?rasterWalls:trace.walls;
+    labels=labels.length?labels:trace.labels;
+  }catch(error){
+    if([401,403,404,409].includes(error.status))throw error;
+    message=error.message;
   }
-  labels=labels.filter(row=>drawingDimension(row.text)||drawingRoomLabel(row.text)).slice(0,60);
-  return {...base,walls,labels,method,message};
+  return {...base,walls,labels:relevantLabels(labels),method:'raster',message};
 }
 
 export function drawingEditorMarkup(room,trace){

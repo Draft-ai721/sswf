@@ -7,20 +7,52 @@ export function currentHouseCrop(form,file,page){
   return form.houseCrop?.source===sourceKey(file,page)?form.houseCrop.region:undefined;
 }
 
-export function cropDrawingCanvas(source,crop,maxEdge){
+export function drawingCropBounds(source,crop,maxEdge){
   const left=Math.floor(source.width*crop.x/UNITS),top=Math.floor(source.height*crop.y/UNITS);
   const right=Math.ceil(source.width*(crop.x+crop.width)/UNITS),bottom=Math.ceil(source.height*(crop.y+crop.height)/UNITS);
   const width=right-left,height=bottom-top,ratio=Math.min(1,maxEdge/Math.max(width,height));
+  return {left,top,width,height,outputWidth:Math.max(1,Math.round(width*ratio)),outputHeight:Math.max(1,Math.round(height*ratio))};
+}
+
+export function cropDrawingCanvas(source,crop,maxEdge){
+  const {left,top,width,height,outputWidth,outputHeight}=drawingCropBounds(source,crop,maxEdge);
   const result=document.createElement('canvas');
-  result.width=Math.max(1,Math.round(width*ratio));result.height=Math.max(1,Math.round(height*ratio));
+  result.width=outputWidth;result.height=outputHeight;
   result.getContext('2d').drawImage(source,left,top,width,height,0,0,result.width,result.height);
   return result;
+}
+
+export function cropDrawingEvidence({lines=[],labels=[]},{left,top,width,height,outputWidth,outputHeight}){
+  const scaleX=outputWidth/width,scaleY=outputHeight/height;
+  const map=([x,y])=>[(x-left)*scaleX,(y-top)*scaleY];
+  const right=left+width,bottom=top+height;
+  return {
+    lines:lines.flatMap(line=>{
+      const {a,b}=line;
+      let start=0,end=1;
+      for(const [axis,min,max] of [[0,left,right],[1,top,bottom]]){
+        const delta=b[axis]-a[axis];
+        if(!delta){
+          if(a[axis]<min||a[axis]>max)return [];
+          continue;
+        }
+        const first=(min-a[axis])/delta,last=(max-a[axis])/delta;
+        start=Math.max(start,Math.min(first,last));
+        end=Math.min(end,Math.max(first,last));
+        if(end<=start)return [];
+      }
+      const point=t=>map(a.map((n,i)=>n+(b[i]-n)*t));
+      return [{...line,a:point(start),b:point(end),stroke:line.stroke*Math.sqrt(scaleX*scaleY)}];
+    }),
+    labels:labels.filter(({at:[x,y]})=>x>=left&&x<=right&&y>=top&&y<=bottom)
+      .map(label=>({...label,at:map(label.at)}))
+  };
 }
 
 export function houseCropFields(){
   return `<div class="house-crop-controls">
     <button class="btn secondary" type="button" data-action="room-house-crop">框选一套平面</button>
-    <small data-house-crop-summary>同页有多个平面时，请先框选要建模的一栋楼或一套平面。</small>
+    <small data-house-crop-summary>同页有多个平面时，请只框选其中一套完整平面。</small>
   </div><section data-house-crop-panel hidden></section>`;
 }
 
@@ -101,7 +133,7 @@ export function watchHouseCropSource(form){
   const reset=()=>{
     delete form.houseCrop;
     form.querySelector('[data-house-crop-panel]').hidden=true;
-    form.querySelector('[data-house-crop-summary]').textContent='同页有多个平面时，请先框选要建模的一栋楼或一套平面。';
+    form.querySelector('[data-house-crop-summary]').textContent='同页有多个平面时，请只框选其中一套完整平面。';
   };
   form.elements.fileId.addEventListener('change',reset);
   form.elements.page.addEventListener('input',reset);
