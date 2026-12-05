@@ -8,7 +8,7 @@ export function houseSetupFields(room,selected,pdfPage,status){
   const files=room.version.snapshot.files.filter(file=>['pdf','jpg','png'].includes(file.type));
   const source=files.find(file=>file.id===selected)||files[0];
   const configured=status.configured&&status.authorized&&(status.supportsVision||status.houseAiModel);
-  return `${source&&configured?`<form id="room-house-ai-form" class="submission-fields" data-version="${esc(room.version.id)}">
+  return `${source?`<form id="room-house-ai-form" class="submission-fields" data-version="${esc(room.version.id)}" data-ai-enabled="${Boolean(configured)}" data-trace-assist="${Boolean(status.authorized&&status.connectionType==='site'&&status.provider==='deepseek')}">
     <label>本版户型图<select name="fileId" required>${files.map(file=>`<option value="${esc(file.id)}" ${file.id===source.id?'selected':''}>
       ${esc(file.name)}</option>`).join('')}</select></label>
     ${status.houseAiModel?`<label>识图模型<select name="provider">
@@ -18,8 +18,11 @@ export function houseSetupFields(room,selected,pdfPage,status){
     <label>PDF 页码<input name="page" type="number" min="1" max="2000" value="${source.id===selected&&source.type==='pdf'?pdfPage:1}" required>
       <small>图片直接读原图。PDF 请选择包含目标户型的页。没有标注尺寸也可以先生成估算稿。</small></label>
     <label>已知尺寸或层高（选填）<textarea name="reference" rows="2" maxlength="700" placeholder="例如，客厅开间 4200 毫米，层高 2800 毫米"></textarea></label>
-    <button class="btn primary" type="submit">用站点 AI 生成预览</button><output aria-live="polite"></output>
-  </form>`:`<p>${source?'自动识别需要启用支持图像的站点 AI。':'可在修订版中提交户型图片或 PDF，用于 AI 识别。'}</p>`}
+    <div class="row">
+      <button class="btn primary" type="button" data-action="room-house-trace">读取图纸并核对墙线</button>
+      ${configured?'<button class="btn secondary" type="submit">用站点 AI 生成预览</button>':''}
+    </div><output aria-live="polite"></output>
+  </form>`:'<p>可在修订版中提交户型图片或 PDF。</p>'}
   <details ${!source||!configured?'open':''}><summary>导入已有 HouseSpec</summary>
     <form id="room-house-import-form" class="submission-fields" data-version="${esc(room.version.id)}">
       <label>选择户型数据<input type="file" name="spec" accept=".json,application/json" required>
@@ -42,6 +45,7 @@ export async function houseDraftFromForm(form,room,etag,api){
     const response=await api(houseEndpoint(room)+'/draft',{method:'POST',body:JSON.stringify({spec})});
     return response.draft;
   }
+  if(form.dataset.aiEnabled!=='true')throw Error('请选择读取图纸并核对墙线。');
   const file=room.version.snapshot.files.find(file=>file.id===data.get('fileId'));
   if(!file)throw Error('请选择此提交版本的户型图。');
   const page=file.type==='pdf'?Number(data.get('page')):1;
@@ -70,23 +74,27 @@ export async function houseDraftFromForm(form,room,etag,api){
     })});
     if(run.status==='running')throw Error('生成仍在处理，稍后再次检查。');
     if(run.status!=='succeeded'){form.houseRequest=crypto.randomUUID();throw Error(run.error||'生成未完成，请重试。');}
-    const {spec,notes,scaleEstimated,heightEstimated}=run.output;
-    return {id:run.id,name:spec.name,floors:spec.floors?.length||1,notes,scaleEstimated,heightEstimated,
-      source:{kind:'ai',...run.houseSource,model:run.model}};
+    return aiHouseDraftSummary(run);
   }catch(error){
     if(error.status&&error.status!==409)form.houseRequest=crypto.randomUUID();
     throw error;
   }
 }
 
+export function aiHouseDraftSummary(run){
+  const {spec,notes,scaleEstimated,heightEstimated}=run.output;
+  return {id:run.id,name:spec.name,floors:spec.floors?.length||1,notes,scaleEstimated,heightEstimated,
+    source:{kind:'ai',...run.houseSource,model:run.model}};
+}
+
 const frame=(url,name)=>`<iframe class="house-plan-frame" title="${esc(name)}" src="${esc(url)}"
   sandbox="allow-scripts allow-downloads" referrerpolicy="no-referrer"></iframe>`;
 
 function houseSourceMarkup(room,house){
-  if(house.source.kind!=='ai')return '<p>作者导入的 HouseSpec。</p>';
+  if(house.source.kind==='imported')return '<p>作者导入的 HouseSpec。</p>';
   const source=house.source,href=reviewEndpoint(room.id)+'/versions/'+room.version.id+'/files/'+source.fileId+
     (source.type==='pdf'?'#page='+source.page:'');
-  return `<p>AI 根据本版图纸生成${source.model?' · '+esc(source.model):''} · <a href="${esc(href)}" target="_blank" rel="noopener">${esc(source.filename)}
+  return `<p>${source.kind==='trace'?'作者核对图纸墙线后生成':'AI 根据本版图纸生成'}${source.model?' · '+esc(source.model):''} · <a href="${esc(href)}" target="_blank" rel="noopener">${esc(source.filename)}
     ${source.type==='pdf'?' · 第 '+source.page+' 页':''}</a>${source.reference?' · '+esc(source.reference):''}</p>`;
 }
 

@@ -89,7 +89,7 @@ OpenSKP 是库，不是 Codex skill。GitHub 技能调研还找到 [sketchup-ses
 
 「建筑技能」还提供底图转体块、草稿检查和 AI 方案对照。图片和 PDF 页可先设为底图并用已知距离定标，核对原图上叠加的轮廓后生成可编辑体块。站点 AI 支持读取图像时可直接识别轮廓，文字模型可用学生已描出的空间。草稿检查会计算面积、重叠、越界和边界接触，可点击证据定位。AI 方案对照使用左右两案的实际几何和本次关联的材料，给出各自适用的条件和取舍。 [底图转三维](https://github.com/avinoamaj/floorplan-to-3d/blob/main/SKILL.md) · [平面及几何检查](https://github.com/jackie-csu/accurate-floorplan-3d-skill/blob/main/SKILL.md) · [概念设计与对照](https://github.com/Abhinavbwj/Skills-Architects/blob/main/skills/concept-design/SKILL.md)
 
-作品评阅支持在某一提交版本中制作户型设计器。作者可选本版图片或 PDF 的任一页，用支持图像的站点 AI 生成单层户型，也可导入已有的 HouseSpec JSON。核对平面、三维和尺寸说明并确认后，受邀评阅者能打开同一版设计器、留言或下载独立 HTML。新修订版可挂载自己的户型。设计器使用 House Plan Designer 的 MIT 许可模板。 [House Plan Designer 仓库](https://github.com/ZWD11/house-plan-designer)
+作品评阅支持在某一提交版本中制作户型设计器。选择「读取图纸并核对墙线」可在原图上审查候选线、拖动端点、补墙、删墙和用两点定标，再直接生成 2D／3D 预览。矢量 PDF 优先读取原始线条和标注，PNG、JPG 与扫描 PDF 使用 OpenCV 提取线条，并在 Tesseract 可用时读取文字。作者可选本版图片或 PDF 的任一页，用支持图像的站点 AI 生成单层户型，也可导入已有的 HouseSpec JSON。核对平面、三维和尺寸说明并确认后，受邀评阅者能打开同一版设计器、留言或下载独立 HTML。新修订版可挂载自己的户型。设计器使用 House Plan Designer 的 MIT 许可模板。 [House Plan Designer 仓库](https://github.com/ZWD11/house-plan-designer)
 
 ## 构建与数据
 

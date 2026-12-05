@@ -15,7 +15,8 @@ import {esc,category} from './materials.js';
 const date=s=>new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 import {reviewEndpoint} from './classroom-links.js';
 import {finalDrawingComparisonFields,mountFinalDrawingComparison} from './final-drawing.js';
-import {draftHouseMarkup,houseDraftFromForm,houseEndpoint,houseSetupFields} from './review-house-plan.js';
+import {drawingEditorMarkup,mountDrawingEditor,readDrawingSource} from './review-house-drawing.js';
+import {aiHouseDraftSummary,draftHouseMarkup,houseDraftFromForm,houseEndpoint,houseSetupFields} from './review-house-plan.js';
 import {mountFinalImport} from './final-import.js';
 import {canMarkDrawing,drawingPin,drawingRegionToggle,mountDrawingMarks} from './review-image-annotations.js';
 const roles={owner:'项目所有者',reviewer:'受邀评审者',viewer:'只读访客'};
@@ -259,7 +260,7 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
    toast(trashed?'作品已移到回收站。':'作品已恢复。');
  }
  async function submit(form){const d=Object.fromEntries(new FormData(form));
- if(['room-house-ai-form','room-house-import-form','room-house-publish-form'].includes(form.id)){
+ if(['room-house-ai-form','room-house-import-form','room-house-trace-form','room-house-publish-form'].includes(form.id)){
    const snapshot=record,r=snapshot?.room,stamp=navigation;
    if(!r||r.version.id!==form.dataset.version)throw Error('评阅版本已切换，请重新打开。');
    const same=()=>stamp===navigation&&record?.room.id===r.id&&record.room.version.id===r.version.id;
@@ -272,7 +273,11 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
        if(!same())return;
        selected='house-plan';comparison=null;render();toast('已挂载到当前提交版本。');
      }else{
-       const draft=await houseDraftFromForm(form,r,snapshot.etag,api);
+       let draft;
+       if(form.id==='room-house-trace-form'){
+         const {spec,drawing}=form.drawingResult();
+         ({draft}=await api(houseEndpoint(r)+'/draft',{method:'POST',body:JSON.stringify({spec,drawing})}));
+       }else draft=await houseDraftFromForm(form,r,snapshot.etag,api);
        if(draft&&same()&&form.isConnected)modal('核对户型设计器',esc(draft.name)+' · V'+r.version.number,draftHouseMarkup(r,draft),true);
      }
    }catch(error){
@@ -431,6 +436,50 @@ export function createReviewRooms({api,project,projects,save,etag,replaceState,m
          <label>评分（0 至 5）<input type="number" name="score-${id}" min="0" max="5" step="1"></label>
        </fieldset>`).join('')}
    </details><button class="btn primary" type="submit">发布总评</button></form>`)}
+ else if(a==='room-house-trace-assist'){
+   const current=record,r=current?.room,form=b.closest('form');
+   if(!r||r.role!=='owner'||!form?.drawingResult||r.version.id!==form.dataset.version||!form.reportValidity())return;
+   const {spec,drawing,labels}=form.drawingResult();
+   const output=form.querySelector('output'),submit=form.querySelector('button[type=submit]');
+   const input={fileId:drawing.fileId,page:drawing.page,reference:'',provider:'deepseek-pro',
+      trace:{spec,labels,scaleEstimated:drawing.scaleEstimated}};
+   const scope=JSON.stringify(input);
+   if(form.assistScope!==scope){form.assistScope=scope;form.assistRequest=crypto.randomUUID();}
+   b.disabled=true;submit.disabled=true;output.textContent='DeepSeek Pro 正在核对图纸标注…';
+   try{
+     const {run}=await api('/api/ai/generate',{method:'POST',headers:{'If-Match':current.etag},body:JSON.stringify({
+       requestId:form.assistRequest,kind:'house-plan',projectId:'final-'+r.id,finalRoomId:r.id,
+       submissionVersionId:r.version.id,houseSource:input
+     })});
+     if(run.status==='running'){output.textContent='仍在核对，稍后可再次检查。';return;}
+     if(run.status!=='succeeded')throw Error(run.error||'核对未完成，请重试。');
+     if(record===current&&form.isConnected){
+       const draft=aiHouseDraftSummary(run);
+       modal('核对户型设计器',esc(draft.name)+' · V'+r.version.number,draftHouseMarkup(r,draft),true);
+     }
+   }catch(error){if(form.isConnected)output.textContent=error.message;if(error.status)form.assistScope='';throw error;}
+   finally{b.disabled=false;submit.disabled=false;}
+ }
+ else if(a==='room-house-trace'){
+   const current=record,r=current?.room,form=b.closest('form');
+   if(!r||r.role!=='owner'||!form||r.version.id!==form.dataset.version||!form.reportValidity())return;
+   const file=r.version.snapshot.files.find(row=>row.id===form.elements.fileId.value);
+   if(!file)return;
+   const page=file.type==='pdf'?form.elements.page.valueAsNumber:1;
+   const url=reviewEndpoint(r.id)+'/versions/'+r.version.id+'/files/'+file.id;
+   const output=form.querySelector('output');
+   const submit=form.querySelector('button[type=submit]');
+   b.disabled=true;if(submit)submit.disabled=true;
+   try{
+     const trace=await readDrawingSource({file,page,url,endpoint:houseEndpoint(r),api,progress:text=>output.textContent=text});
+     if(record===current&&form.isConnected){
+       trace.assist=form.dataset.traceAssist==='true';
+       modal('核对图纸墙线',esc(file.name)+(file.type==='pdf'?' · 第 '+page+' 页':''),drawingEditorMarkup(r,trace),true);
+       mountDrawingEditor(document.querySelector('#room-house-trace-form'),r,trace);
+     }
+   }catch(error){if(form.isConnected)output.textContent=error.message;throw error;}
+   finally{b.disabled=false;if(submit)submit.disabled=false;}
+ }
  else if(a==='room-house-setup'){
    const current=record,r=current?.room;
    if(!r||r.role!=='owner'||r.trashedAt)return;

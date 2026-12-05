@@ -30,6 +30,8 @@ npm test
 PUBLIC_URL=http://localhost:3000 npm start
 ```
 
+户型图读取器由 Dockerfile 安装 Python、OpenCV 和 Tesseract（中英文）。本地运行可为 Python 安装 `numpy`、`Pillow`、`opencv-python-headless`，并将 `tesseract` 加入 PATH。可选 `HOUSE_DRAWING_PYTHON` 指定 Python 路径。矢量 PDF 路径在浏览器解析，图片的 OCR 由服务器运行。读取器暂时不可用时，作者仍可以沿原图描墙。
+
 本地数据默认在 `data/`，初始化码在 `data/bootstrap-token`。已有环境必须保留原 `ai-encryption.key`；若显式设置 `AI_SECRET_ENCRYPTION_KEY`，它必须是 32 字节随机数据的 Base64，且以后保持不变。该密钥用于解密个人 API Key。
 
 ## 登录与持久化

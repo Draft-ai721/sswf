@@ -38,6 +38,17 @@ globalThis.fetch=async(url,options)=>{
   ]}]});
  }
  if(String(url).startsWith('https://api.deepseek.com/')){if(String(url).endsWith('/models'))return Response.json({data:[{id:'deepseek-chat'},{id:'deepseek-test-vision',input_modalities:['image']}]});modelCalls++;const content=JSON.parse(options.body).messages[1].content;lastContext=JSON.parse(typeof content==='string'?content:content[0].text);
+ if(lastContext.reviewedWalls){
+  const model=JSON.parse(options.body).model;
+  assert.equal(model,'deepseek-v4-pro');
+  assert.equal(typeof content,'string');
+  assert.ok(lastContext.reviewedWalls.length>=3);
+  const roomLabel=lastContext.labels.findIndex(row=>row.name==='Living');
+  assert.ok(roomLabel>=0);
+  return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+    labelIndexes:[roomLabel],notes:['对照原图核对房间名称。']
+  })}}]});
+}
  if(lastContext.houseSourceId==='house-drawing'){
   const image=content.find(part=>part.type==='image_url').image_url;
   assert.equal(image.detail,'high');
@@ -1305,7 +1316,7 @@ outcomes.push('AI compares the chosen left and right options with canvas evidenc
 
 await writeFile(dir+'/house-review.pdf',pdfFixture([
   'BT /F1 16 Tf 40 700 Td (Project statement) Tj ET',
-  '2 w 90 360 360 240 re S 270 360 m 270 512 l S 270 560 m 270 600 l S BT /F1 14 Tf 100 620 Td (6000 mm - Reading apartment) Tj ET'
+  '4 w 90 360 360 240 re S 270 360 m 270 512 l S 270 560 m 270 600 l S BT /F1 14 Tf 100 620 Td (6000) Tj ET BT /F1 12 Tf 126 425 Td (Living) Tj ET'
 ]));
 await js("location.hash='#/final-new'");
 await until(()=>js("!!document.querySelector('#final-submit-form')"),'house-plan independent review form');
@@ -1320,6 +1331,42 @@ const {room:houseFirst}=await api(houseUrl);
 const firstHouseBase=houseUrl+'/versions/'+houseFirst.version.id+'/house-plan';
 await click('[data-action=room-house-setup]');
 await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'vision-capable house setup');
+await js("document.querySelector('#room-house-ai-form').elements.page.value='2'");
+await click('[data-action=room-house-trace]');
+await until(()=>js("document.querySelector('[data-trace-status]')?.textContent.includes('PDF 矢量路径')"),
+  'vector PDF wall candidates appear on the selected page');
+const pdfWallCount=await js("document.querySelectorAll('[data-trace-layer] .trace-wall').length");
+assert.ok(pdfWallCount>=4);
+assert.match(await js("document.querySelector('#room-house-trace-form details').textContent"),/6000.*Living/);
+async function pickTrace(x,y){
+  const point=await js(`(()=>{const svg=document.querySelector('[data-trace-svg]');const box=svg.viewBox.baseVal;
+    const p=new DOMPoint(box.width*${x},box.height*${y}).matrixTransform(svg.getScreenCTM());
+    return {x:p.x,y:p.y}})()`);
+  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+  await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+}
+await click('[data-trace-tool=draw]');
+await pickTrace(.46,.36);
+await pickTrace(.46,.44);
+assert.equal(await js("document.querySelectorAll('[data-trace-layer] .trace-wall').length"),pdfWallCount+1);
+await click('[data-trace-remove]');
+assert.equal(await js("document.querySelectorAll('[data-trace-layer] .trace-wall').length"),pdfWallCount);
+await click('[data-trace-undo]');
+assert.equal(await js("document.querySelectorAll('[data-trace-layer] .trace-wall').length"),pdfWallCount+1);
+await click('[data-trace-tool=scale]');
+await pickTrace(.2,.38);
+await pickTrace(.7,.38);
+await js("document.querySelector('#room-house-trace-form [name=calibrationLength]').value='6000'");
+await click('[data-set-trace-scale]');
+assert.match(await js("document.querySelector('[data-trace-status]').textContent"),/已定标/);
+await screenshot('review-house-drawing-overlay');
+await click('[data-action=room-house-trace-assist]');
+await until(()=>js("document.querySelector('[data-house-preview]')?.textContent.includes('deepseek-v4-pro')"),
+  'the text-only model labels reviewed geometry and returns an independent preview');
+assert.equal((await api(houseUrl)).room.housePlan,null);
+outcomes.push('Vector PDF opens editable wall candidates and scale calibration; text-only DeepSeek Pro receives only approved geometry and text');
+await click('[data-house-preview] [data-action=room-house-setup]');
+await until(()=>js("!!document.querySelector('#room-house-ai-form')"),'return to model selection');
 await js("(()=>{const f=document.querySelector('#room-house-ai-form');f.elements.page.value='2';f.elements.reference.value='总开间 6000 mm';f.requestSubmit()})()");
 await until(()=>js("!!document.querySelector('[data-house-preview] iframe')"),'AI HouseSpec opens an isolated preview');
 assert.equal((await api(houseUrl)).room.housePlan,null);
@@ -1420,6 +1467,35 @@ await until(()=>js("document.querySelector('[data-review-house] h2')?.textConten
 assert.equal((await api(houseUrl+'?version='+houseFirst.version.id)).room.housePlan.name,'测试两室户型');
 assert.equal((await api(houseUrl+'?version=latest')).room.housePlan.name,'补交图纸对应户型');
 outcomes.push('Review attaches an isolated upstream HouseSpec viewer to a fixed PDF page or imported version; only authorized reviewers open it and leave notes');
+
+const rasterData=await js(`(()=>{
+  const canvas=document.createElement('canvas');canvas.width=800;canvas.height=600;
+  const c=canvas.getContext('2d');c.fillStyle='white';c.fillRect(0,0,800,600);
+  c.strokeStyle='black';c.lineWidth=14;c.strokeRect(170,130,460,320);
+  c.beginPath();c.moveTo(400,130);c.lineTo(400,450);c.stroke();
+  c.fillStyle='black';c.font='23px sans-serif';c.fillText('4600',361,98);
+  return canvas.toDataURL('image/png').split(',')[1]
+})()`);
+await writeFile(dir+'/house-reader.png',Buffer.from(rasterData,'base64'));
+await js("location.hash='#/final-new'");
+await until(()=>js("!!document.querySelector('#final-submit-form')"),'new raster floor plan review');
+const rasterDoc=await cdp('DOM.getDocument');
+const rasterFile=await cdp('DOM.querySelector',{nodeId:rasterDoc.root.nodeId,selector:'#final-submit-form [type=file]'});
+await cdp('DOM.setFileInputFiles',{nodeId:rasterFile.nodeId,files:[dir+'/house-reader.png']});
+await js("(()=>{const f=document.querySelector('#final-submit-form');f.elements.title.value='位图墙线验证';f.requestSubmit()})()");
+await until(()=>js("!!document.querySelector('[data-action=room-house-setup]')"),'raster review is submitted');
+await click('[data-action=room-house-setup]');
+await until(()=>js("!!document.querySelector('[data-action=room-house-trace]')"),'open raster drawing setup');
+await click('[data-action=room-house-trace]');
+await until(()=>js("document.querySelectorAll('[data-trace-layer] .trace-wall').length>=4"),
+  'raster source reaches the Python/OpenCV reader and returns candidate walls');
+assert.match(await js("document.querySelector('[data-trace-status]').textContent"),/图像读图/);
+const callsBeforeRasterPreview=modelCalls;
+await js("document.querySelector('#room-house-trace-form').requestSubmit()");
+await until(()=>js("document.querySelector('[data-house-preview]')?.textContent.includes('作者核对图纸墙线后生成')"),
+  'verified raster walls build the 2D/3D preview without an AI call');
+assert.equal(modelCalls,callsBeforeRasterPreview);
+outcomes.push('A PNG drawing uses the local OpenCV reader, supports edit review, and creates an unbilled HouseSpec preview');
 
 assert.deepEqual(errors,[]);await writeFile(qaOut+'/studio-browser-results.json',JSON.stringify({passed:true,outcomes,modelCalls,errors},null,2));console.log(JSON.stringify({passed:true,outcomes,modelCalls,errors},null,2));
 }catch(error){console.error(error.stack);if(ws?.readyState===1){console.error('UI',await js(`document.body.innerText.slice(-4000)`));await screenshot('studio-failure').catch(()=>{})}await writeFile(qaOut+'/studio-browser-results.json',JSON.stringify({passed:false,outcomes,modelCalls,errors,error:error.message},null,2));process.exitCode=1}finally{globalThis.fetch=realFetch;if(ws?.readyState===1)ws.send(JSON.stringify({id:++counter,method:'Browser.close'}));ws?.close();chrome?.kill('SIGTERM');if(app)await app.close();await wait(200);await rm(dir,{recursive:true,force:true}).catch(()=>{})}

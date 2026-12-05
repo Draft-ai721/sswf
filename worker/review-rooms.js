@@ -1,5 +1,5 @@
 import {RoomError,valid,versionSummaries,sharedRevision,addRevision,conceptAnchor,conceptTasks,taskSummary,markTasksRead} from './concept-revisions.js';
-import {houseDraft,houseSummary,importHouseSpec,publishedHouse,publishHouse,renderHousePlan} from './house-plans.js';
+import {houseSource,houseDraft,houseSummary,importHouseSpec,publishedHouse,publishHouse,renderHousePlan} from './house-plans.js';
 import {modelSnapshot} from './models.js';
 import {findMentor} from './mentors.js';
 import {classroomGrant} from './classrooms.js';
@@ -186,7 +186,7 @@ try{
  }
  const m=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})(?:\/(invites|revoke|comments|reply|resolve|versions|read-tasks|verdict|refresh-model|files|models|trash)(?:\/([a-zA-Z0-9-]{1,80}))?)?$/);
  const revisionPath=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})\/versions\/([a-zA-Z0-9-]{1,80})(?:\/(files|models|evidence|ai-views)\/([a-zA-Z0-9-]{1,80})(?:\/([a-zA-Z0-9-]{1,80}))?)?$/);
- const housePath=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})\/versions\/([a-zA-Z0-9-]{1,80})\/house-plan(?:\/(view|download|draft))?$/);
+ const housePath=u.pathname.match(/^\/api\/review-rooms\/([a-zA-Z0-9-]{1,80})\/versions\/([a-zA-Z0-9-]{1,80})\/house-plan(?:\/(view|download|draft|trace))?$/);
  if(!m&&!revisionPath&&!housePath)throw new RoomError('评审接口不存在。',404);
  const old=await read(b,roomKey((housePath||revisionPath||m)[1]));if(!old)throw new RoomError('评审室不存在。',404);const room=old.value;
  const grant=scoped?await classroomGrant(b,u,user,room):null;
@@ -207,9 +207,18 @@ try{
      const template=typeof env.HOUSE_PLAN_TEMPLATE==='function'?await env.HOUSE_PLAN_TEMPLATE():env.HOUSE_PLAN_TEMPLATE;
      return renderHousePlan(template,plan,action==='download');
    }
-   if(request.method==='POST'&&(!action||action==='draft')){
+   if(request.method==='POST'&&(!action||action==='draft'||action==='trace')){
      if(role!=='owner'||room.owner!==user)throw new RoomError('请由作品作者挂载户型设计器。',403);
      if(room.trashedAt)throw new RoomError('请先恢复回收站中的作品。',409);
+     if(action==='trace'){
+       if(await publishedHouse(b,room,version))throw new RoomError('此版已有户型设计器。',409);
+       const data=await readJson(request,2400000);
+       houseSource(version,data);
+       if(typeof env.HOUSE_DRAWING_READER!=='function')throw new RoomError('图纸读取器暂不可用，可以直接在底图上描墙。',503);
+       const {bytes}=reviewImageBytes(data.image,2300000);
+       try{return json({trace:await env.HOUSE_DRAWING_READER(bytes,request.signal)});}
+       catch(error){throw new RoomError(error.status?error.message:'图纸读取器暂不可用，可以直接在底图上描墙。',error.status||503);}
+     }
      const data=await readJson(request,action==='draft'?192*1024:4000);
      if(action==='draft'){
        if(await publishedHouse(b,room,version))throw new RoomError('此版已有户型设计器。',409);

@@ -1,3 +1,4 @@
+import {createDrawingReader} from './drawing-reader.mjs';
 import {siteAiAdminApi} from '../worker/site-ai.js';
 import {createServer} from 'node:http';
 import {Readable} from 'node:stream';
@@ -25,7 +26,8 @@ export async function createStudioServer(options={}){
  if(Buffer.from(aiSecret,'base64').length!==32)throw Error('AI_SECRET_ENCRYPTION_KEY must encode 32 bytes.');
  const origin=options.origin||config.PUBLIC_URL||(config.RAILWAY_PUBLIC_DOMAIN?'https://'+config.RAILWAY_PUBLIC_DOMAIN:'http://localhost:'+(config.PORT||3000));
  const canonical=new URL(origin);if(canonical.pathname!=='/'||canonical.search||canonical.hash||canonical.username||canonical.password)throw Error('PUBLIC_URL must be an origin without a path.');
- const auth=new Auth(db,{bootstrapToken,origin:canonical.origin}),bucket=new SqliteBucket(db),env={...config,AI_PROVIDER:config.AI_PROVIDER||'deepseek',AI_SECRET_ENCRYPTION_KEY:aiSecret,BUCKET:bucket,HOUSE_PLAN_TEMPLATE:housePlanTemplate};
+ const auth=new Auth(db,{bootstrapToken,origin:canonical.origin}),bucket=new SqliteBucket(db),env={...config,AI_PROVIDER:config.AI_PROVIDER||'deepseek',AI_SECRET_ENCRYPTION_KEY:aiSecret,BUCKET:bucket,HOUSE_PLAN_TEMPLATE:housePlanTemplate,
+   HOUSE_DRAWING_READER:createDrawingReader(config.HOUSE_DRAWING_PYTHON||(process.platform==='win32'?'python':'python3'))};
  const revision=releaseRevision(config),recordPilot=pilotRecorder({enabled:config.STUDIO_PILOT_TELEMETRY==='1',key:aiSecret,
    revision,cookieName:auth.cookieName,sink:options.pilotLog});
  async function handle(request){

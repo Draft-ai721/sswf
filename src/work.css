@@ -138,3 +138,18 @@ body { background:#f8f9f6; }
 .house-plan-frame{display:block;width:100%;height:clamp(420px,67vh,760px);border:1px solid #dce4d4;border-radius:8px;background:#f8faf6}
 .review-house-plan .modal-actions{margin-top:12px}
 @media(max-width:600px){.house-plan-frame{height:70vh;min-height:450px}}
+
+.house-drawing{display:grid;gap:12px}
+.house-drawing-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.house-drawing-tools label{display:flex;align-items:center;gap:6px}
+.house-drawing-tools input{width:110px;padding:6px}
+.house-drawing-tools [aria-pressed="true"]{background:#315841;color:white}
+.house-drawing-board{border:1px solid #dce4d4;border-radius:8px;background:#f8faf6;overflow:auto}
+.house-drawing-board svg{display:block;width:100%;max-height:58vh;touch-action:none}
+.house-drawing-board line{stroke-linecap:round;vector-effect:non-scaling-stroke}
+.trace-wall{stroke:#20805d;stroke-width:6;cursor:pointer}
+.trace-wall.selected{stroke:#b5401f;stroke-width:7}
+.trace-opening{stroke:#2159bb;stroke-width:5;pointer-events:none}
+.trace-handle,.trace-picked{fill:#fff;stroke:#b5401f;stroke-width:3;vector-effect:non-scaling-stroke}
+.trace-handle{cursor:grab}.trace-picked,.trace-calibration{pointer-events:none}
+.trace-calibration{stroke:#b5401f;stroke-width:3;stroke-dasharray:7 4}

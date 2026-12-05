@@ -1,5 +1,5 @@
 import {requirementAreas} from '../shared/program-requirements.js';
-import {HOUSE_KIND,houseSource,publishedHouse} from './house-plans.js';
+import {HOUSE_KIND,HOUSE_TRACE_KIND,houseSource,publishedHouse,reviewedTraceInput} from './house-plans.js';
 import {previewConceptOption} from './concept-skill.js';
 import {previewTraceOption,studyEvidence} from './studio-skill-tools.js';
 import {AUDIT_SKILL,COMPARE_SKILL,CONCEPT_SKILL,STUDIO_SKILL_LABELS,TRACE_SKILL} from '../shared/studio-skills.js';
@@ -210,10 +210,10 @@ const houseTask=data.kind===HOUSE_KIND;
 const houseProvider=houseTask?data.houseSource?.provider:undefined;
 if(houseTask&&(!data.finalRoomId||!id(data.submissionVersionId)||!data.houseSource||
    typeof data.houseSource.reference!=='string'||data.houseSource.reference.length>700||
-   (houseProvider!==undefined&&houseProvider!=='openai'))){
+   (houseProvider!==undefined&&!['openai','deepseek-pro'].includes(houseProvider)))){
  throw new AiError('请选择本版户型图、页码和有效的尺寸依据。',400,'house_source_invalid');
 }
-let finalRoom=null,finalSnapshot=null,courseReview=null,houseInput=null;
+let finalRoom=null,finalSnapshot=null,courseReview=null,houseInput=null,reviewedTrace=null;
 if(data.finalRoomId){
  if((data.kind!=='review'&&!houseTask)||!id(data.finalRoomId)||data.projectId!=='final-'+data.finalRoomId)throw new AiError('作品评阅请求无效。',400,'bad_final');
  finalRoom=await read(bucket,'review-rooms/'+data.finalRoomId+'.json');
@@ -234,7 +234,12 @@ if(data.finalRoomId){
  catch(error){throw new AiError(error.message,error.status||500,'final_version_missing')}
  if(houseTask){
    try{houseInput={...houseSource(finalSnapshot,data.houseSource),reference:data.houseSource.reference.trim(),
-     ...(houseProvider?{provider:houseProvider}:{})};}
+     ...(houseProvider?{provider:houseProvider}:{})};
+     if(houseProvider==='deepseek-pro'){
+       reviewedTrace=reviewedTraceInput(data.houseSource.trace);
+       houseInput.traceHash=await hash(JSON.stringify(reviewedTrace));
+     }
+   }
    catch(error){throw new AiError(error.message,400,'house_source_invalid')}
  }
 }
@@ -256,7 +261,11 @@ if(houseTask){
    if(!vision)throw new AiError('高精度户型识别当前未启用。请重新打开设置并选择可用模型。',503,'house_provider_unavailable');
    c=vision;
  }
- if(!c.vision)throw new AiError('当前站点 AI 只能读取文字。可导入 HouseSpec JSON，或启用支持图像的模型。',400,'house_vision_required');
+ if(reviewedTrace){
+   if(!c.managed||c.provider!=='deepseek')throw new AiError('图纸标注协助需要启用站点 DeepSeek。',503,'house_provider_unavailable');
+   c={...c,model:'deepseek-v4-pro'};
+ }
+ if(!reviewedTrace&&!c.vision)throw new AiError('当前站点 AI 只能读取文字。可导入 HouseSpec JSON，或启用支持图像的模型。',400,'house_vision_required');
  if(await publishedHouse(bucket,finalRoom.value,finalSnapshot))throw new AiError('本版已有户型设计器。',409,'house_already_published');
 }
 let state,p;
@@ -294,6 +303,12 @@ let prepared,thread={};if(data.kind==='followup'){
  const attachments=[];let total=0;for(const source of root.sources.filter(s=>s.attachmentType)){if(source.attachmentType==='pdf'&&c.provider==='deepseek')throw new AiError('原点评包含 PDF 原件，当前模型不能继续读取。请使用原服务，或选页转图后重新点评。',400,'pdf_unsupported');if(!c.vision)throw new AiError('当前模型不能读取原点评中的图像，请切换到支持图片的模型。',400,'vision_unsupported');const obj=await bucket.get(prefix+'files/'+source.fileId);if(!obj||obj.customMetadata?.project!==p.id)throw new AiError('原点评材料已不可用。',409,'material_missing');const bytes=await limitedBody(new Response(obj.body),4*1024*1024);total+=bytes.length;if(total>4*1024*1024||await hash(bytes)!==source.sha256)throw new AiError('原点评材料校验失败，请发起新一轮点评。',409,'source_changed');const mime=source.attachmentType==='jpg'?'jpeg':source.attachmentType;attachments.push({type:'input_text',text:'原始来源 '+source.id+'：'+source.label},source.attachmentType==='pdf'?{type:'input_file',filename:source.label,file_data:'data:application/pdf;base64,'+base64(bytes)}:{type:'input_image',detail:'low',image_url:'data:image/'+mime+';base64,'+base64(bytes)})}
  for(const v of root.views||[]){if(!c.vision)throw new AiError('当前模型无法继续分析原模型视图。',400,'vision_unsupported');attachments.push({type:'input_text',text:'原始视图 '+v.id+'：'+v.label},{type:'input_image',detail:'low',image_url:v.dataUrl})}
  prepared={context:{projectId:p.id,projectName:p.name,isTeachingExample:root.teachingExample,sources:root.sources,reviewComment:root.output.comments[data.commentIndex],conversation:[...conversation,{role:'student',text:data.question.trim()}]},attachments,views:root.views||[]};thread={sourceFingerprint:root.fingerprint,rootRunId:root.id,commentIndex:data.commentIndex,parentRunId:data.parentRunId||null,question:data.question.trim(),conversation};
+ }else if(reviewedTrace){
+   const {fileId,filename,page}=houseInput,houseSourceId='house-drawing';
+   const sources=[{id:houseSourceId,label:filename,fileId,page,readStatus:'text-extraction',text:'作者核对的墙线与图纸文字。'}];
+   thread.houseSource=houseInput;
+   prepared={context:{houseSourceId,sources,reviewedTrace,reviewedWalls:reviewedTrace.spec.walls,
+     labels:reviewedTrace.labels},attachments:[],views:[]};
  }else if(houseTask){
    const {fileId,filename,type,page,reference}=houseInput;
    let dataUrl;
@@ -346,7 +361,7 @@ try{
  }
  reserved=true;
  if(c.managed)await chargeSite(bucket,siteLease,c.siteDailyLimit);
- if(!houseTask)await addIndex(bucket,finalRoom?finalReviewIndex(finalRoom.value.ownerPrefix,data.finalRoomId,finalSnapshot.id):prefix+'ai/index/'+p.id+'.json',run,courseReview?prefix:undefined);const result=await callProvider(c,data.assistantSkill===CONCEPT_SKILL?'concept':data.assistantSkill||data.kind,prepared.context,prepared.attachments,limitedBody);const done={...run,status:'succeeded',completedAt:now(),...result};await bucket.put(runKey,JSON.stringify(done),{httpMetadata:{contentType:'application/json'}});return json({run:done});}
+ if(!houseTask)await addIndex(bucket,finalRoom?finalReviewIndex(finalRoom.value.ownerPrefix,data.finalRoomId,finalSnapshot.id):prefix+'ai/index/'+p.id+'.json',run,courseReview?prefix:undefined);const result=await callProvider(c,reviewedTrace?HOUSE_TRACE_KIND:data.assistantSkill===CONCEPT_SKILL?'concept':data.assistantSkill||data.kind,prepared.context,prepared.attachments,limitedBody);const done={...run,status:'succeeded',completedAt:now(),...result};await bucket.put(runKey,JSON.stringify(done),{httpMetadata:{contentType:'application/json'}});return json({run:done});}
 catch(e){const safe=e instanceof AiError?e:new AiError('生成记录暂时无法保存。请查看历史记录，避免重复调用。',503,'storage_error');await bucket.put(runKey,JSON.stringify({...run,status:'failed',completedAt:now(),error:safe.message,errorCode:safe.code}),{httpMetadata:{contentType:'application/json'}});throw safe}finally{
  if(reserved){
   if(c.managed)await releaseSite(bucket,siteLease);

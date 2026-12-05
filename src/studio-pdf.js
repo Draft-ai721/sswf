@@ -1,3 +1,5 @@
+import {drawingPdfLines} from './house-drawing-pdf.js';
+
 async function extractPdfPages(file){
   const lib=await import('./vendor/pdf.mjs');
   lib.GlobalWorkerOptions.workerSrc='/vendor/pdf.worker.mjs';
@@ -29,7 +31,7 @@ export async function extractTaskText(file){
   return pdfPages.map(row=>'第 '+row.page+' 页\n'+row.text).join('\n\n').slice(0,12000);
 }
 
-export async function readRequirementPage(url,number,{maxEdge=1300,maxScale=2}={}) {
+export async function readRequirementPage(url,number,{maxEdge=1300,maxScale=2,drawingVectors=false}={}) {
   const lib=await import('./vendor/pdf.mjs');
   lib.GlobalWorkerOptions.workerSrc='/vendor/pdf.worker.mjs';
   const task=lib.getDocument({url,isEvalSupported:false,cMapUrl:'/pdf-cmaps/',
@@ -41,11 +43,17 @@ export async function readRequirementPage(url,number,{maxEdge=1300,maxScale=2}={
     const viewport=page.getViewport({scale:Math.min(maxScale,maxEdge/Math.max(base.width,base.height))});
     const canvas=document.createElement('canvas');
     canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
-    const [content]=await Promise.all([page.getTextContent(),
-      page.render({canvasContext:canvas.getContext('2d'),viewport,background:'white'}).promise]);
+    const [content,,operators]=await Promise.all([page.getTextContent(),
+      page.render({canvasContext:canvas.getContext('2d'),viewport,background:'white'}).promise,
+      drawingVectors?page.getOperatorList().catch(()=>null):null]);
     const text=content.items.filter(item=>typeof item.str==='string')
       .map(item=>item.str+(item.hasEOL?'\n':' ')).join('').slice(0,24000);
-    return {canvas,text};
+    if(!drawingVectors)return {canvas,text};
+    let lines=[];
+    if(operators){try{lines=drawingPdfLines(operators,viewport,lib.OPS);}catch{/* The rendered page can still be read as an image. */}}
+    const labels=content.items.filter(item=>typeof item.str==='string'&&item.str.trim()&&item.transform)
+      .map(item=>({text:item.str.trim().slice(0,70),at:viewport.convertToViewportPoint(item.transform[4],item.transform[5])}));
+    return {canvas,text,lines,labels};
   }finally{await task.destroy()}
 }
 
